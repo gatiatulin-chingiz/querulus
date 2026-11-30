@@ -1,4 +1,4 @@
-"""Константы пайплайна (модели, окна, таблицы Motor).
+"""Константы пайплайна (модели, train-фильтры, таблицы Motor, пороги).
 
 Сборка runtime-настроек из env — ``pipeline.settings.load_settings``.
 """
@@ -18,6 +18,7 @@ TABLE_FIN_EFFECT = "Querulus_FinEffect"
 #   hive, train_filter, pickle/{stem}.pickle (фичи + decode),
 #   rg: sev_target_range из train_filter (иначе column_target > 0),
 #   DEFAULT_PSI_THRESHOLD
+#   (Oracle-маршруты и prod-фильтры — в pipeline/datadrift.py)
 # FinEffect:
 #   hive у slot=main (без train_filter); витрина/PILOT_FILIALS — не здесь
 # Errors / alert:
@@ -25,8 +26,12 @@ TABLE_FIN_EFFECT = "Querulus_FinEffect"
 #
 # main: окно как config_cf_3 / выгрузка X_train ансамбля
 # second: окно как config_prod.json (UU 2.0.0) separation.train_period
+#
+# Своп main/second: меняются только slot/stem/hive/pickle (+train_filter)
+# в DEFAULT_DRIFT_MODELS — код маршрутов от slot не зависит.
 
-_FILIALS = (
+
+FILIALS = (
     "Архангельский",
     "Владимирский",
     "Кемеровский",
@@ -46,7 +51,7 @@ _TRAIN_FILTER_MAIN = {
     "date_start": "2022-01-01",
     "date_end": "2024-05-31",
     "filial_col": "FILIAL",
-    "filials": _FILIALS,
+    "filials": FILIALS,
     # rg-срез: TARGET_SEV.between(1, 1.5e6) inclusive
     "sev_target_range": (1, 1_500_000),
 }
@@ -56,7 +61,7 @@ _TRAIN_FILTER_SECOND = {
     "date_start": "2022-01-01",
     "date_end": "2025-02-09",
     "filial_col": "FILIAL",
-    "filials": _FILIALS,
+    "filials": FILIALS,
 }
 
 DEFAULT_DRIFT_MODELS: tuple[dict, ...] = (

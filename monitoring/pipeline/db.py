@@ -36,12 +36,7 @@ _LIST_NUM_RE = re.compile(
     r"^\s*\[\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\]\s*$"
 )
 
-# Маршрутизация Querulus в spr_uu_json_log (system_from / system_to).
-# Запрос ОИСУУ→модель (старый путь, input-фичи) — оставлен для отладки.
-OISUU_SYSTEM = "ОИСУУ"
-# Ответ модели → СПР: JSON с main_response / second_response → df.output
-QUERULUS_MODEL_SYSTEM = "MODEL::UU_QUERULUS"
-QUERULUS_SYSTEM_TO = "SPR_UU::QUERULUS"
+# Маршруты (system_from / system_to) — в ``_DRIFT_ROUTES`` (datadrift.py).
 
 
 # =============================================================================
@@ -190,10 +185,8 @@ def query_spr_uu_json_log(
     *,
     system_from: str | None = None,
     system_to: str | None = None,
-    min_time_stamp=None,
-    limit: int | None = None,
 ) -> pd.DataFrame:
-    """SELECT из spr_uu_json_log с фильтрами маршрутизации.
+    """SELECT из spr_uu_json_log по маршруту (system_from / system_to).
 
     Bind-параметры Oracle (:name). Колонки приводим к lower — Oracle отдаёт UPPER.
     """
@@ -209,53 +202,10 @@ def query_spr_uu_json_log(
     if system_to is not None:
         query += "\n          AND system_to = :system_to"
         params["system_to"] = system_to
-    if min_time_stamp is not None:
-        query += "\n          AND time_stamp >= :min_time_stamp"
-        params["min_time_stamp"] = min_time_stamp
     query += "\n        ORDER BY process_id DESC"
-    if limit:
-        # Отладка / smoke: не тащить всю историю
-        query += "\n        FETCH FIRST :limit ROWS ONLY"
-        params["limit"] = int(limit)
     df = pd.read_sql_query(query, conn, params=params)
     df.columns = [str(c).lower() for c in df.columns]
     return _read_lobs(df)
-
-
-def query_querulus_request_logs(
-    conn,
-    *,
-    min_time_stamp=None,
-    limit: int | None = None,
-) -> pd.DataFrame:
-    """Запросы ОИСУУ → SPR_UU::QUERULUS (входные фичи; legacy)."""
-    return query_spr_uu_json_log(
-        conn,
-        system_from=OISUU_SYSTEM,
-        system_to=QUERULUS_SYSTEM_TO,
-        min_time_stamp=min_time_stamp,
-        limit=limit,
-    )
-
-
-def query_querulus_model_logs(
-    conn,
-    *,
-    min_time_stamp=None,
-    limit: int | None = None,
-) -> pd.DataFrame:
-    """Ответы модели → СПР: MODEL::UU_QUERULUS → SPR_UU::QUERULUS.
-
-    В JSON_FILE: main_response / second_response с df.input и df.output.
-    Для DataDrift берём df.output (см. ``expand_querulus_model_output``).
-    """
-    return query_spr_uu_json_log(
-        conn,
-        system_from=QUERULUS_MODEL_SYSTEM,
-        system_to=QUERULUS_SYSTEM_TO,
-        min_time_stamp=min_time_stamp,
-        limit=limit,
-    )
 
 
 # =============================================================================
@@ -324,6 +274,77 @@ def expand_json_column(df: pd.DataFrame, col: str) -> pd.DataFrame:
     # applymap: на каждой ячейке снять singleton-list числа
     expanded = expanded.applymap(_coerce_singleton_list_number)
     return pd.concat([df.drop(columns=[col]), expanded], axis=1)
+
+
+def _resolve_json_col(df: pd.DataFrame, json_col: str | None) -> str:
+    """Имя колонки JSON в логе (lower от Oracle / UPPER из файла)."""
+    if json_col is not None:
+        if json_col not in df.columns:
+            raise KeyError(f"column {json_col!r} not in frame: {list(df.columns)}")
+        return json_col
+    for name in ("json_file", "JSON_FILE"):
+        if name in df.columns:
+            return name
+    raise KeyError(f"JSON_FILE not in frame: {list(df.columns)[:20]}")
+
+
+def _parse_json_dict_list(x: Any) -> list[dict[str, Any]]:
+    """Ячейка JSON_FILE входа → список dict (батч заявок может быть > 1)."""
+    if x is None or (isinstance(x, float) and pd.isna(x)):
+        return []
+    if isinstance(x, (dict, list)):
+        obj = x
+    else:
+        s = str(x).strip()
+        if not s or s.lower() in {"nan", "none", "null"}:
+            return []
+        try:
+            obj = json.loads(s)
+        except json.JSONDecodeError:
+            return []
+    if isinstance(obj, dict):
+        return [obj]
+    if isinstance(obj, list):
+        return [item for item in obj if isinstance(item, dict)]
+    return []
+
+
+# Мета лога, переносимая в prod-строки входного маршрута
+_LOG_META_COLS = ("process_id", "time_stamp", "correlation_id")
+
+
+def expand_querulus_request_features(
+    df: pd.DataFrame,
+    *,
+    expand: bool = False,
+    json_col: str | None = None,
+) -> pd.DataFrame:
+    """Сырые фичи запроса ОИСУУ → SPR_UU::QUERULUS.
+
+    JSON — список словарей (батч заявок). ``expand=False`` — первая запись
+    батча (как archive-тетрадки), ``True`` — все. Строки без dict
+    отбрасываются. К фичам добавляются мета лога и ``n_output``.
+    """
+    if df.empty:
+        return pd.DataFrame()
+    col = _resolve_json_col(df, json_col)
+    rows: list[dict[str, Any]] = []
+    for _, rec in df.iterrows():
+        items = _parse_json_dict_list(rec[col])
+        keep = items if expand else items[:1]
+        for item in keep:
+            row = {
+                str(k): _coerce_singleton_list_number(v)
+                for k, v in item.items()
+            }
+            for meta in _LOG_META_COLS:
+                if meta not in row and meta in df.columns:
+                    row[meta] = rec[meta]
+            row["n_output"] = len(items)
+            rows.append(row)
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows)
 
 
 def _first_dict_row(value: Any) -> dict[str, Any] | None:
