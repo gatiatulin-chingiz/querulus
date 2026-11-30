@@ -274,7 +274,9 @@ class QuerulusDataDrift:
     def _calculate_psi(self, train_sample, test_sample, n_bins):
         e, p = self.compute_probs(train_sample, n=n_bins)
         _, q = self.compute_probs(test_sample, n=e[:-1])
-        res = pd.Series((p - q) * np.log(p / q))
+        # p/q=0 → inf/nan по определению PSI: это ожидаемо, не шумим warn'ами
+        with np.errstate(divide="ignore", invalid="ignore"):
+            res = pd.Series((p - q) * np.log(p / q))
         return res[res != np.inf].sum()
 
     def _calculate_js_divirgence(self, train_sample, test_sample, n_bins):
@@ -463,6 +465,14 @@ def _codes_aligned(train: pd.Series, test: pd.Series) -> tuple[pd.Series, pd.Ser
 
 
 def _feature_frame(df: pd.DataFrame, features: Iterable[str]) -> pd.DataFrame:
+    # Дубли меток (напр. rename X→X__rg при уже существующей X__rg) ломают
+    # report(): df[col] вернёт DataFrame без .dtype. Берём первое вхождение.
+    dup = df.columns[df.columns.duplicated()].unique().tolist()
+    if dup:
+        logger.warning(
+            "duplicate columns in frame || %s — оставлено первое вхождение", dup
+        )
+        df = df.loc[:, ~df.columns.duplicated()]
     cols = [c for c in features if c in df.columns]
     return df[cols].copy()
 
@@ -1378,6 +1388,44 @@ def _prod_features_for_model(
     return prod
 
 
+def _prod_rg_plane(
+    prod: pd.DataFrame,
+    train_rg: pd.DataFrame,
+    *,
+    stem: str = "",
+    track: str = "",
+) -> pd.DataFrame:
+    """rg-плоскость prod для model-маршрута: shared clf∩rg → ``*__rg``.
+
+    В output модели shared-фичи лежат под базовым именем, а в train_rg —
+    с ``__rg``. Если output УЖЕ содержит ``X__rg``, rename ``X → X__rg``
+    дал бы дубликат метки — такую колонку не трогаем.
+    """
+    bases = [
+        c[: -len("__rg")]
+        for c in train_rg.columns
+        if c.endswith("__rg") and c[: -len("__rg")] in prod.columns
+    ]
+    already = [b for b in bases if f"{b}__rg" in prod.columns]
+    rename = {b: f"{b}__rg" for b in bases if b not in already}
+    if already:
+        logger.info(
+            "prod output rg plane || stem=%s track=%s || __rg уже в output, "
+            "rename не нужен || n=%s",
+            stem,
+            track,
+            len(already),
+        )
+    if rename:
+        logger.info(
+            "prod output rg plane || stem=%s track=%s || __rg renamed=%s",
+            stem,
+            track,
+            len(rename),
+        )
+    return prod.rename(columns=rename)
+
+
 def _prod_features_for_input(
     raw: pd.DataFrame,
     *,
@@ -1770,23 +1818,12 @@ def main() -> int:
                     )
                     continue
                 prod_clf = prod
-                # shared clf∩rg в train_rg уже с __rg; в output — под базовым
-                # именем, поэтому для rg-плоскости переименовываем так же
-                rg_shared_bases = [
-                    c[: -len("__rg")]
-                    for c in state["train_rg"].columns
-                    if c.endswith("__rg") and c[: -len("__rg")] in prod.columns
-                ]
-                prod_rg = prod.rename(
-                    columns={b: f"{b}__rg" for b in rg_shared_bases}
+                prod_rg = _prod_rg_plane(
+                    prod,
+                    state["train_rg"],
+                    stem=stem,
+                    track=track,
                 )
-                if rg_shared_bases:
-                    logger.info(
-                        "prod output rg plane || stem=%s track=%s || __rg renamed=%s",
-                        stem,
-                        track,
-                        len(rg_shared_bases),
-                    )
             parts.extend(
                 _drift_parts_for_route(
                     state,
