@@ -10,7 +10,8 @@
         ``prepare_dataset`` clf/rg — та же закодированная плоскость, что train;
       - ``model`` — уже закодированный output ответа модели
         (main/second_response.df.output), без повторного prepare;
-  * PSI/KL/JS — на закодированных значениях;
+  * PSI/KL/JS — внутренняя ``outboxml.datadrift.DataDrift`` на закодированных
+    значениях (prepare_dataset / df.output);
   * ``dif_*`` / ``mode_*`` — после decode code→label по ``replace``
     из pickle (человекочитаемо; cats: strip+casefold);
   * фичи — из pickle ``model_config`` (или override ``config.features``),
@@ -248,220 +249,67 @@ def decode_category_columns(
     return out
 
 
-class QuerulusDataDrift:
-    """PSI/KL/JS без зависимости от outboxml.datadrift (на контуре outboxml тянет polars/CUDA).
+def _drift_metrics(
+    x_train: pd.DataFrame,
+    x_prod: pd.DataFrame,
+    *,
+    n_bins: int = 100,
+) -> tuple[pd.DataFrame, dict[str, str]]:
+    """PSI/KL/JS через внутреннюю ``outboxml.datadrift.DataDrift``."""
+    from outboxml.datadrift import DataDrift
 
-    PSI — на закодированной плоскости (prepare_dataset / df.output).
-    ``dif_*``/mode — из ``base_data``/``control_data`` (обычно decode→labels);
-    колонки из ``categorical_columns`` (replace) — всегда CATEGORICAL, даже если int-коды.
-    """
+    drift = DataDrift(
+        full_calc=False,
+        columns_to_exclude=[],
+        n_bins=n_bins,
+        dif_len_string=100,
+    )
+    # p/q=0 → inf/nan по определению PSI: ожидаемо, не шумим warn'ами
+    with np.errstate(divide="ignore", invalid="ignore"):
+        raw = drift.report(x_train, x_prod)
+    types = dict(drift.types_dict)
+    if raw.empty:
+        return pd.DataFrame(columns=["col", "PSI", "KL", "JS"]), types
+    out = raw.rename_axis("col").reset_index()
+    return out[["col", "PSI", "KL", "JS"]], types
 
-    def __init__(
-        self,
-        full_calc: bool = False,
-        columns_to_exclude: list | None = None,
-        n_bins: int = 100,
-        dif_len_string: int = 100,
-        categorical_columns: Iterable[str] | None = None,
-    ):
-        self.full_calc = full_calc
-        self.columns_to_exclude = columns_to_exclude or []
-        self.n_bins = n_bins
-        self.dif_len_string = dif_len_string
-        self.categorical_columns = {str(c) for c in (categorical_columns or [])}
-        self.types_dict: dict = {}
 
-    def _calculate_psi(self, train_sample, test_sample, n_bins):
-        e, p = self.compute_probs(train_sample, n=n_bins)
-        _, q = self.compute_probs(test_sample, n=e[:-1])
-        # p/q=0 → inf/nan по определению PSI: это ожидаемо, не шумим warn'ами
-        with np.errstate(divide="ignore", invalid="ignore"):
-            res = pd.Series((p - q) * np.log(p / q))
-        return res[res != np.inf].sum()
+def _decoded_stats(
+    out: pd.DataFrame,
+    base: pd.DataFrame,
+    control: pd.DataFrame,
+    *,
+    categorical_columns: Iterable[str] = (),
+    types: dict[str, str] | None = None,
+    dif_len: int = 100,
+) -> pd.DataFrame:
+    """TYPE и статистики — ``_drift_calc`` outboxml по decode-значениям (labels)."""
+    from outboxml.datadrift import DataDrift
 
-    def _calculate_js_divirgence(self, train_sample, test_sample, n_bins):
-        e, p = self.compute_probs(train_sample, n=n_bins)
-        _, q = self.compute_probs(test_sample, n=e)
-        pairs = self.support_intersection(p, q)
-        p, q = self.get_probs(pairs)
-        m = 0.5 * (p + q)
-        return 0.5 * np.sum(p * np.log(p / m)) + 0.5 * np.sum(q * np.log(q / m))
-
-    def _calculate_kl_divirgence(self, train_sample, test_sample, n_bins):
-        e, p = self.compute_probs(train_sample, n=n_bins)
-        _, q = self.compute_probs(test_sample, n=e)
-        pairs = self.support_intersection(p, q)
-        p, q = self.get_probs(pairs)
-        return np.sum(p * np.log(p / q))
-
-    @staticmethod
-    def get_probs(list_of_tuples):
-        p = np.array([pair[0] for pair in list_of_tuples])
-        q = np.array([pair[1] for pair in list_of_tuples])
-        return p, q
-
-    @staticmethod
-    def support_intersection(p, q):
-        return list(filter(lambda x: (x[0] != 0) & (x[1] != 0), zip(p, q)))
-
-    def compute_probs(self, data, n=10):
-        if isinstance(data, np.ndarray):
-            data = pd.Series(data)
-        if data.dtype == object:
-            data = pd.to_numeric(data, errors="coerce")
-        h, e = np.histogram(data[data.notna()], n)
-        p = h / data.shape[0]
-        e = np.append(e, np.nan)
-        p = np.append(p, data.sum() / data.shape[0])
-        return e, p
-
-    def _full_calculation(self, base_data: pd.DataFrame, control_data: pd.DataFrame) -> pd.DataFrame:
-        result = pd.DataFrame()
-        for column, col_type in self.types_dict.items():
-            try:
-                res = self._drift_calc(
-                    base_data[column],
-                    control_data[column],
-                    label=column,
-                    type=col_type,
-                )
-                result = pd.concat([result, pd.Series(res, name=column)], axis=1)
-            except Exception as exc:
-                logger.error("Error while calculating datadrift for %s || %s", column, exc)
-        return result
-
-    def _drift_calc(
-        self, base: pd.Series, control: pd.Series, label: str, type: str = "CATEGORICAL"
-    ) -> dict:
-        """Расширенная статистика по одной колонке (для full_calc)."""
-        if type == "CATEGORICAL":
-            base = _norm_cat_series(base)
-            control = _norm_cat_series(control)
-        base_unique = set(base.unique())
-        control_unique = set(control.unique())
-
-        def _stringify(values: set) -> str:
-            prepared = [(v.item() if hasattr(v, "item") else v) for v in values]
-            prepared = sorted(prepared, key=lambda x: str(x))
-            return str(prepared)[: self.dif_len_string]
-
-        return {
-            "TYPE": type,
-            "col": label,
-            "date": datetime.now().date(),
-            "NaN_train": base.isna().mean(),
-            "NaN_test": control.isna().mean(),
-            "uniq_train": base.nunique(dropna=False),
-            "uniq_test": control.nunique(dropna=False),
-            "mode_train": base.mode(dropna=False)[0],
-            "mode_test": control.mode(dropna=False)[0],
-            "mean_train": np.nan if type == "CATEGORICAL" else base.mean(),
-            "mean_test": np.nan if type == "CATEGORICAL" else control.mean(),
-            "dif_train": _stringify(base_unique - control_unique),
-            "dif_test": _stringify(control_unique - base_unique),
-        }
-
-    def report(
-        self,
-        train_data: pd.DataFrame,
-        test_data: pd.DataFrame,
-        base_data: pd.DataFrame = None,
-        control_data: pd.DataFrame = None,
-    ) -> pd.DataFrame:
-        """Поколоночный PSI/KL/JS; при full_calc — доп. описательные поля."""
-        result = pd.DataFrame()
-        base_data = train_data if base_data is None else base_data
-        control_data = test_data if control_data is None else control_data
-
-        for column in train_data.columns:
-            if column in self.columns_to_exclude:
-                continue
-            if column not in test_data.columns:
-                logger.warning("Skip %s: not in test", column)
-                continue
-
-            x_train = train_data[column].copy()
-            x_test = test_data[column].copy()
-            # object/string/category → cat; int-коды из replace — тоже CATEGORICAL
-            is_cat = (
-                column in self.categorical_columns
-                or x_train.dtype == "category"
-                or x_train.dtype == object
-                or str(x_train.dtype) == "string"
-                or x_test.dtype == "category"
-                or x_test.dtype == object
-                or str(x_test.dtype) == "string"
+    drift = DataDrift(dif_len_string=dif_len)
+    types = types or {}
+    cat_set = {str(c) for c in categorical_columns}
+    stats: list[dict[str, Any]] = []
+    for col in out["col"]:
+        if col not in base.columns or col not in control.columns:
+            stats.append({})
+            continue
+        col_type = (
+            "CATEGORICAL"
+            if col in cat_set or types.get(col) == "CATEGORICAL"
+            else "NUMERICAL"
+        )
+        try:
+            res = drift._drift_calc(
+                base[col], control[col], label=col, type=col_type
             )
-            self.types_dict[column] = "CATEGORICAL" if is_cat else "NUMERICAL"
-
-            try:
-                if is_cat:
-                    x_train_n, x_test_n = _codes_aligned(x_train, x_test)
-                else:
-                    x_train_n = pd.to_numeric(x_train, errors="coerce")
-                    x_test_n = pd.to_numeric(x_test, errors="coerce")
-
-                psi = self._calculate_psi(x_train_n, x_test_n, self.n_bins)
-                kl = self._calculate_kl_divirgence(x_train_n, x_test_n, self.n_bins)
-                js = self._calculate_js_divirgence(x_train_n, x_test_n, self.n_bins)
-                result[column] = [psi, kl, js]
-            except Exception as exc:
-                logger.error("No results for %s || %s", column, exc)
-
-        if result.empty:
-            return pd.DataFrame(columns=ARCHIVE_COLS)
-
-        result.index = pd.Index(["PSI", "KL", "JS"])
-        if self.full_calc:
-            full_result = self._full_calculation(base_data, control_data)
-            result = pd.concat([result, full_result])
-        return result.transpose()
-
-
-def _norm_cat_token(value: Any) -> Any:
-    """Канон категории: int-like ``3``/``3.0`` → ``'3'``; иначе strip+casefold."""
-    if value is None:
-        return value
-    try:
-        if pd.isna(value):
-            return value
-    except (TypeError, ValueError):
-        pass
-    raw = value.item() if hasattr(value, "item") else value
-    if isinstance(raw, (bool, np.bool_)):
-        return str(raw).casefold()
-    if isinstance(raw, (int, np.integer)):
-        return str(int(raw))
-    if isinstance(raw, (float, np.floating)):
-        if np.isnan(raw):
-            return raw
-        if float(raw).is_integer():
-            return str(int(raw))
-        return str(raw)
-    text = str(raw).strip()
-    if not text or text.casefold() in {"nan", "none", "<na>"}:
-        return pd.NA
-    try:
-        num = float(text)
-        if num.is_integer():
-            return str(int(num))
-    except ValueError:
-        pass
-    return text.casefold()
-
-
-def _norm_cat_series(s: pd.Series) -> pd.Series:
-    """Нормализация категорий для PSI-кодов и dif/mode (лейблы)."""
-    return s.map(_norm_cat_token).astype("string")
-
-
-def _codes_aligned(train: pd.Series, test: pd.Series) -> tuple[pd.Series, pd.Series]:
-    """Общий словарь категорий train∪test → float-коды для PSI."""
-    tr = _norm_cat_series(train)
-    te = _norm_cat_series(test)
-    cats = sorted(set(tr.dropna().unique()) | set(te.dropna().unique()))
-    mapping = {c: i for i, c in enumerate(cats)}
-    return tr.map(mapping).astype(float), te.map(mapping).astype(float)
+            res.pop("col", None)
+            res.pop("date", None)
+            stats.append(res)
+        except Exception as exc:
+            logger.error("datadrift stats failed || col=%s || %s", col, exc)
+            stats.append({})
+    return pd.concat([out.reset_index(drop=True), pd.DataFrame(stats)], axis=1)
 
 
 def _feature_frame(df: pd.DataFrame, features: Iterable[str]) -> pd.DataFrame:
@@ -475,28 +323,6 @@ def _feature_frame(df: pd.DataFrame, features: Iterable[str]) -> pd.DataFrame:
         df = df.loc[:, ~df.columns.duplicated()]
     cols = [c for c in features if c in df.columns]
     return df[cols].copy()
-
-
-def _normalize_report(raw: pd.DataFrame) -> pd.DataFrame:
-    if raw.empty:
-        return pd.DataFrame(columns=["col", "PSI", "KL", "JS"])
-
-    out = raw.reset_index()
-    if "col" in out.columns and "index" in out.columns:
-        out = out.drop(columns=["index"])
-    elif "index" in out.columns:
-        out = out.rename(columns={"index": "col"})
-    elif "col" not in out.columns:
-        name_col = out.columns[0]
-        if name_col not in {"PSI", "KL", "JS", "TYPE"}:
-            out = out.rename(columns={name_col: "col"})
-        else:
-            out["col"] = out.index.astype(str)
-    if out.columns.tolist().count("col") > 1:
-        first = out.loc[:, "col"].iloc[:, 0]
-        out = out.loc[:, ~out.columns.duplicated(keep="first")]
-        out["col"] = first
-    return out
 
 
 def _missing_feature_reason(
@@ -575,13 +401,12 @@ def compute_datadrift(
     model_version: str = "",
     model_label: str = "",
     run_date: date | None = None,
-    columns_to_exclude: list | None = None,
     missing_features: Iterable[str] | None = None,
     train_labels: pd.DataFrame | None = None,
     prod_labels: pd.DataFrame | None = None,
     categorical_columns: Iterable[str] | None = None,
 ) -> pd.DataFrame:
-    """PSI/KL/JS на encoded; ``dif_*`` из labels (если переданы); missing → пустой PSI."""
+    """PSI/KL/JS (outboxml.datadrift) на encoded; ``dif_*`` из labels; missing → пустой PSI."""
     run_date = run_date or datetime.now().date()
     feat_list = [c for c in features if c not in META_COLS]
     parts: list[pd.DataFrame] = []
@@ -595,16 +420,23 @@ def compute_datadrift(
         prod_labels if prod_labels is not None else prod, feat_list
     )
     if feat_list and not x_train.empty and not x_prod.empty:
-        drift = QuerulusDataDrift(
-            full_calc=True,
-            columns_to_exclude=columns_to_exclude or [],
-            n_bins=100,
-            dif_len_string=100,
-            categorical_columns=categorical_columns,
-        )
-        raw = drift.report(x_train, x_prod, x_base, x_control)
-        if not raw.empty:
-            out = _normalize_report(raw)
+        metrics, lib_types = _drift_metrics(x_train, x_prod)
+        if not metrics.empty:
+            skipped = [c for c in feat_list if c not in set(metrics["col"])]
+            if skipped:
+                logger.warning(
+                    "datadrift lib skipped features || stem=%s track=%s || cols=%s",
+                    stem,
+                    track,
+                    skipped,
+                )
+            out = _decoded_stats(
+                metrics,
+                x_base,
+                x_control,
+                categorical_columns=categorical_columns or (),
+                types=lib_types,
+            )
             out["date"] = run_date
             out["model_name"] = model_name or stem
             out["stem"] = stem
@@ -615,6 +447,7 @@ def compute_datadrift(
                 out["model_label"] = model_label
             if "TYPE" not in out.columns:
                 out["TYPE"] = "NUMERICAL"
+            out["TYPE"] = out["TYPE"].fillna("NUMERICAL")
 
             for c in (
                 "PSI",
