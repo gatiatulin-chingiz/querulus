@@ -10,7 +10,6 @@ from pathlib import Path
 from urllib.parse import quote_plus
 
 from pipeline.config import (
-    DEFAULT_DRIFT_LOOKBACK_DAYS,
     DEFAULT_DRIFT_MODELS,
     DEFAULT_EMAIL_RECEIVERS,
     DEFAULT_ERRORS_LOOKBACK_DAYS,
@@ -49,7 +48,6 @@ class Settings:
 
     # DataDrift: список моделей (slot/stem/hive/train_filter) — Hive
     drift_models: tuple[dict, ...]
-    drift_lookback_days: int
     errors_lookback_days: int
     errors_model_kinds: tuple[str, ...]
 
@@ -162,9 +160,6 @@ def load_settings() -> Settings:
         oracle_password=_env("PASSWORD_PROD8"),
         oracle_service_name=_env("SERVICE_NAME_PROD8"),
         drift_models=tuple(models),
-        drift_lookback_days=_env_int(
-            "DRIFT_LOOKBACK_DAYS", default=DEFAULT_DRIFT_LOOKBACK_DAYS
-        ),
         errors_lookback_days=_env_int(
             "ERRORS_LOOKBACK_DAYS", default=DEFAULT_ERRORS_LOOKBACK_DAYS
         ),

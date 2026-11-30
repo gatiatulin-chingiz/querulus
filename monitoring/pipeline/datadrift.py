@@ -2,8 +2,8 @@
 
 Источники:
   * train — Hive raw → ``train_filter`` → ``prepare_dataset`` (clf+rg),
-    как у сервиса; для rg дополнительно ``column_target > 0``
-    (как ``data_filter_condition`` при обучении);
+    как у сервиса; для rg дополнительно ``sev_target_range``
+    (``TARGET_SEV.between(1, 1.5e6)`` для main; иначе ``column_target > 0``);
   * prod — Oracle ``spr_uu_json_log``, уже закодированный output модели
     (без повторного prepare);
   * PSI/KL/JS — на закодированных значениях;
@@ -899,33 +899,49 @@ def _rename_rg_shared_columns(
     return rg.rename(columns={c: f"{c}__rg" for c in shared})
 
 
-def _filter_positive_target(
+def _filter_target_range(
     df: pd.DataFrame,
     *,
     target_col: str,
+    value_range: tuple[float, float] | None = None,
     stem: str = "",
 ) -> pd.DataFrame:
-    """Срез train для regression: ``target_col > 0`` (как при fit severity)."""
+    """Срез train для regression: ``value_range`` inclusive, иначе ``target_col > 0``."""
     col = str(target_col or "").strip()
     if not col:
         return df
     if col not in df.columns:
         logger.warning(
-            "rg target>0 skipped || stem=%s || missing col=%s",
+            "rg target filter skipped || stem=%s || missing col=%s",
             stem,
             col,
         )
         return df
     y = pd.to_numeric(df[col], errors="coerce")
     n0 = len(df)
-    out = df.loc[y > 0].copy()
-    logger.info(
-        "train_filter rg %s > 0 || stem=%s || rows %s → %s",
-        col,
-        stem,
-        n0,
-        len(out),
-    )
+    if value_range:
+        lo, hi = value_range
+        out = df.loc[y.between(lo, hi)].copy()
+        logger.info(
+            "train_filter rg %s between [%s .. %s] || stem=%s || rows %s → %s || shape=%s",
+            col,
+            lo,
+            hi,
+            stem,
+            n0,
+            len(out),
+            tuple(out.shape),
+        )
+    else:
+        out = df.loc[y > 0].copy()
+        logger.info(
+            "train_filter rg %s > 0 || stem=%s || rows %s → %s || shape=%s",
+            col,
+            stem,
+            n0,
+            len(out),
+            tuple(out.shape),
+        )
     return out
 
 
@@ -957,11 +973,13 @@ def prepare_train_like_service(
     stem: str,
     clf: Any,
     rg: Any,
+    train_filter: dict | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Hive → ``prepare_dataset`` clf + rg.
 
     Возвращает ``(clf_prep, rg_prep)`` раздельно: у rg выборка короче
-    (``column_target > 0``), row-align как у scoring не нужен для PSI.
+    (``sev_target_range`` из ``train_filter``, иначе ``column_target > 0``),
+    row-align как у scoring не нужен для PSI.
     Имена shared в rg уже с суффиксом ``__rg``.
     """
     from outboxml.core.data_prepare import prepare_dataset
@@ -988,12 +1006,19 @@ def prepare_train_like_service(
         raise_on_encoding_error=False,
     ).data
     target_col = str(getattr(rg_cfg, "column_target", None) or "TARGET_SEV")
-    rg_base = _filter_positive_target(base, target_col=target_col, stem=stem)
+    sev_range = (train_filter or {}).get("sev_target_range")
+    rg_base = _filter_target_range(
+        base,
+        target_col=target_col,
+        value_range=sev_range,
+        stem=stem,
+    )
     if rg_base.empty:
         logger.warning(
-            "rg train empty after %s > 0 || stem=%s",
-            target_col,
+            "rg train empty after target filter || stem=%s || col=%s || range=%s",
             stem,
+            target_col,
+            sev_range or "> 0",
         )
     rg_prep = prepare_dataset(
         group_name=stem,
@@ -1049,21 +1074,17 @@ def load_reference_dataset(settings: Settings, *, hive_table: str) -> pd.DataFra
 
 def _load_prod_oracle_raw(settings: Settings) -> pd.DataFrame:
     """Сырые ответы модели из Oracle (MODEL::UU_QUERULUS → SPR_UU::QUERULUS)."""
-    from datetime import timedelta
-
-    cutoff = datetime.now() - timedelta(days=settings.drift_lookback_days)
     conn = connect_oracle(settings)
     try:
-        raw = query_querulus_model_logs(conn, min_time_stamp=cutoff)
+        raw = query_querulus_model_logs(conn)
     finally:
         conn.close()
     if raw.empty:
-        logger.warning("Oracle model→SPR logs empty || since=%s", cutoff)
+        logger.warning("Oracle model→SPR logs empty || history=all")
     else:
         logger.info(
-            "Oracle model→SPR raw || shape=%s || since=%s",
+            "Oracle model→SPR raw || shape=%s || history=all",
             tuple(raw.shape),
-            cutoff,
         )
     return raw
 
@@ -1228,9 +1249,13 @@ def main() -> int:
         clf_cfg = _model_config_from_result(clf)
         rg_cfg = _model_config_from_result(rg)
         label_maps = build_category_label_maps(clf_cfg, rg_cfg)
-        # clf — полный train; rg — TARGET_SEV>0; prod уже encoded
+        # clf — полный train; rg — sev_target_range (>0 по умолчанию); prod уже encoded
         train_clf, train_rg = prepare_train_like_service(
-            train_raw, stem=stem, clf=clf, rg=rg
+            train_raw,
+            stem=stem,
+            clf=clf,
+            rg=rg,
+            train_filter=model.get("train_filter"),
         )
         train_clf_labels = decode_category_columns(train_clf, label_maps)
         train_rg_labels = decode_category_columns(train_rg, label_maps)

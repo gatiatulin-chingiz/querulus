@@ -16,8 +16,8 @@ TABLE_FIN_EFFECT = "Querulus_FinEffect"
 #
 # DataDrift:
 #   hive, train_filter, pickle/{stem}.pickle (фичи + decode),
-#   rg: column_target > 0 в datadrift (TARGET_SEV),
-#   DEFAULT_DRIFT_LOOKBACK_DAYS, DEFAULT_PSI_THRESHOLD
+#   rg: sev_target_range из train_filter (иначе column_target > 0),
+#   DEFAULT_PSI_THRESHOLD
 # FinEffect:
 #   hive у slot=main (без train_filter); витрина/PILOT_FILIALS — не здесь
 # Errors / alert:
@@ -47,6 +47,8 @@ _TRAIN_FILTER_MAIN = {
     "date_end": "2024-05-31",
     "filial_col": "FILIAL",
     "filials": _FILIALS,
+    # rg-срез: TARGET_SEV.between(1, 1.5e6) inclusive
+    "sev_target_range": (1, 1_500_000),
 }
 
 _TRAIN_FILTER_SECOND = {
@@ -73,7 +75,6 @@ DEFAULT_DRIFT_MODELS: tuple[dict, ...] = (
 )
 
 DEFAULT_PSI_THRESHOLD = 0.3
-DEFAULT_DRIFT_LOOKBACK_DAYS = 14
 DEFAULT_ERRORS_LOOKBACK_DAYS = 14
 DEFAULT_ERRORS_MODEL_KINDS: tuple[str, ...] = ("Сутяжность",)
 
