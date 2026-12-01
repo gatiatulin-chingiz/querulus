@@ -11,6 +11,8 @@ oracledb>=2.0,<4
 loguru>=0.7,<1
 pretty_html_table>=0.1,<1
 scikit-learn>=1.3,<2
+# outboxml.datadrift → monitoring_result → extractors → outboxml.config
+environs>=9,<12
 # outboxml ставится --no-deps; для prepare_dataset(train) / ModelConfig:
 pydantic>=2,<3
 typing_extensions>=4.5
