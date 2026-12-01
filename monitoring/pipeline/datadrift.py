@@ -254,10 +254,28 @@ def _drift_metrics(
     x_prod: pd.DataFrame,
     *,
     n_bins: int = 100,
+    categorical_columns: Iterable[str] = (),
 ) -> tuple[pd.DataFrame, dict[str, str]]:
     """PSI/KL/JS через внутреннюю ``outboxml.datadrift.DataDrift`` (API wheel: review)."""
     from outboxml.datadrift import DataDrift
     from outboxml.monitoring_result import DataContext
+
+    # review() фитит LabelEncoder на train и падает на transform(prod), если в
+    # prod есть код, которого нет в train (rg-фильтр выкидывает редкие коды).
+    # Кат-колонки переводим в общие коды train∪prod — разбиение по значениям
+    # то же, что у LabelEncoder, метрики по-прежнему считает библиотека.
+    cat_set = {str(c) for c in categorical_columns}
+    shared = [c for c in x_train.columns if c in x_prod.columns and str(c) in cat_set]
+    if shared:
+        x_train = x_train.copy()
+        x_prod = x_prod.copy()
+        for col in shared:
+            tr = x_train[col].astype("string")
+            te = x_prod[col].astype("string")
+            codes = sorted(set(tr.dropna().unique()) | set(te.dropna().unique()))
+            mapping = {c: i for i, c in enumerate(codes)}
+            x_train[col] = tr.map(mapping).astype(float)
+            x_prod[col] = te.map(mapping).astype(float)
 
     drift = DataDrift(
         full_calc=False,
@@ -421,7 +439,9 @@ def compute_datadrift(
         prod_labels if prod_labels is not None else prod, feat_list
     )
     if feat_list and not x_train.empty and not x_prod.empty:
-        metrics, lib_types = _drift_metrics(x_train, x_prod)
+        metrics, lib_types = _drift_metrics(
+            x_train, x_prod, categorical_columns=categorical_columns or ()
+        )
         if not metrics.empty:
             skipped = [c for c in feat_list if c not in set(metrics["col"])]
             if skipped:
