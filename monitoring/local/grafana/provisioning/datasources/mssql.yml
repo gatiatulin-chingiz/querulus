@@ -2,7 +2,7 @@ apiVersion: 1
 
 datasources:
   - name: Querulus MSSQL
-    uid: querulus_mssql
+    uid: 3pwe92_nz
     type: mssql
     access: proxy
     url: $MSSQL_HOST:1433
