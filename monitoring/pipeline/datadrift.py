@@ -255,8 +255,9 @@ def _drift_metrics(
     *,
     n_bins: int = 100,
 ) -> tuple[pd.DataFrame, dict[str, str]]:
-    """PSI/KL/JS через внутреннюю ``outboxml.datadrift.DataDrift``."""
+    """PSI/KL/JS через внутреннюю ``outboxml.datadrift.DataDrift`` (API wheel: review)."""
     from outboxml.datadrift import DataDrift
+    from outboxml.monitoring_result import DataContext
 
     drift = DataDrift(
         full_calc=False,
@@ -266,7 +267,7 @@ def _drift_metrics(
     )
     # p/q=0 → inf/nan по определению PSI: ожидаемо, не шумим warn'ами
     with np.errstate(divide="ignore", invalid="ignore"):
-        raw = drift.report(x_train, x_prod)
+        raw = drift.review(DataContext(X_train=x_train, X_test=x_prod))
     types = dict(drift.types_dict)
     if raw.empty:
         return pd.DataFrame(columns=["col", "PSI", "KL", "JS"]), types
@@ -314,7 +315,7 @@ def _decoded_stats(
 
 def _feature_frame(df: pd.DataFrame, features: Iterable[str]) -> pd.DataFrame:
     # Дубли меток (напр. rename X→X__rg при уже существующей X__rg) ломают
-    # report(): df[col] вернёт DataFrame без .dtype. Берём первое вхождение.
+    # report()/review(): df[col] вернёт DataFrame без .dtype. Берём первое вхождение.
     dup = df.columns[df.columns.duplicated()].unique().tolist()
     if dup:
         logger.warning(
