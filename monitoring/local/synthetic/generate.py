@@ -165,15 +165,16 @@ def generate_features(
 
 def generate_fin_effect_inputs(seed: int = 42) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Витрины для querulus.fin_effect (не готовый weekly)."""
-    # import через pipeline, чтобы не дублировать builders
+    # builders живут в local-обёртке run_fin_effect (не тащим их в боевой pipeline)
     import sys
 
+    synth = Path(__file__).resolve().parent
     mon_root = Path(__file__).resolve().parents[2]
     src = Path(__file__).resolve().parents[3] / "src"
-    for p in (mon_root, src):
+    for p in (synth, mon_root, src):
         if str(p) not in sys.path:
             sys.path.insert(0, str(p))
-    from pipeline.fin_effect import build_synthetic_frames
+    from run_fin_effect import build_synthetic_frames
 
     return build_synthetic_frames(seed=seed)
 

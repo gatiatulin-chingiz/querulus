@@ -250,7 +250,14 @@ def write_append_guarded(
                 "add it outside the pipeline (no ALTER here)"
             )
 
-    existing = pd.read_sql_table(table, con=engine, schema=schema)
+    # SELECT вместо pd.read_sql_table: рефлексия падает на несовпадении регистра
+    # имени (в старых контурах таблица осталась как querulus_DataDrift после
+    # переименования; MSSQL-коллация регистронезависима, reflection — нет).
+    cols = ", ".join(f"[{_quote_ident(c)}]" for c in guard_cols)
+    existing = pd.read_sql(
+        text(f"SELECT {cols} FROM [{_quote_ident(schema)}].[{_quote_ident(table)}]"),
+        con=engine,
+    )
     if existing.empty:
         to_write = df
     else:

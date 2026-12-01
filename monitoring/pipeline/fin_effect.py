@@ -186,6 +186,7 @@ def compute_fin_effect_weekly(job: FinEffectJob, **kwargs: Any) -> FinEffectComp
         job.retro_df,
         **params,
     )
+    _log_weekly_status(series.weekly, stem=job.stem)
     label = job.model_label or job.stem
     weekly = _weekly_frame(
         series.weekly,
@@ -344,6 +345,26 @@ def _finalize_wide(df: pd.DataFrame) -> pd.DataFrame:
         work[WIDE_COLS]
         .sort_values(["week_start", "stem", "filial"])
         .reset_index(drop=True)
+    )
+
+
+def _log_weekly_status(weekly: pd.DataFrame, *, stem: str) -> None:
+    """Статусы недельных срезов: без ok-недель нет строк filial='(все)'."""
+    if weekly.empty or "status" not in weekly.columns:
+        logger.warning("fin_effect weekly: пустой ряд срезов для stem=%s", stem)
+        return
+    counts = weekly["status"].value_counts().to_dict()
+    logger.info("fin_effect weekly statuses || stem=%s || %s", stem, counts)
+    bad = weekly.loc[weekly["status"].ne("ok")]
+    if bad.empty:
+        return
+    tail = bad[["week_end", "status", "n_rows", "reason"]].tail(5)
+    logger.warning(
+        "fin_effect weekly: %s из %s срезов не ok для stem=%s, последние:\\n%s",
+        len(bad),
+        len(weekly),
+        stem,
+        tail.to_string(index=False),
     )
 
 
