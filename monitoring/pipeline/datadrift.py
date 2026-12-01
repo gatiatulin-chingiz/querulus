@@ -10,8 +10,9 @@
         ``prepare_dataset`` clf/rg — та же закодированная плоскость, что train;
       - ``model`` — уже закодированный output ответа модели
         (main/second_response.df.output), без повторного prepare;
-  * PSI/KL/JS — внутренняя ``outboxml.datadrift.DataDrift`` на закодированных
-    значениях (prepare_dataset / df.output);
+  * PSI/KL/JS — собственный ``pipeline.drift_metrics`` на закодированных
+    значениях (prepare_dataset / df.output); ``outboxml.datadrift`` не
+    используется: его ``compute_probs`` кладёт среднее вместо доли NaN;
   * ``dif_*`` / ``mode_*`` — после decode code→label по ``replace``
     из pickle (человекочитаемо; cats: strip+casefold);
   * фичи — из pickle ``model_config`` (или override ``config.features``),
@@ -133,6 +134,44 @@ def _prefer_category_label(current: Any, candidate: Any) -> Any:
     return current
 
 
+def _float32_variant(value: float) -> float | None:
+    """prepare отдаёт WoE как float32: -0.4 ↔ -0.4000000059604645."""
+    try:
+        cast = float(np.float32(value))
+    except (OverflowError, ValueError):
+        return None
+    return cast if cast != value else None
+
+
+def _lookup_variants(value: Any) -> list[Any]:
+    """Эквивалентные ключи для lookup: 1 ↔ 1.0 ↔ "1" (JSON/pickle расходятся)."""
+    keys: list[Any] = [value]
+    if isinstance(value, bool):
+        return keys
+    if isinstance(value, (int, np.integer)):
+        return [int(value), float(value)]
+    if isinstance(value, (float, np.floating)):
+        number = float(value)
+        if number.is_integer():
+            keys.append(int(number))
+        cast = _float32_variant(number)
+        if cast is not None:
+            keys.append(cast)
+        return keys
+    if isinstance(value, str):
+        try:
+            number = float(value)
+        except ValueError:
+            return keys
+        keys.append(number)
+        if number.is_integer():
+            keys.append(int(number))
+        cast = _float32_variant(number)
+        if cast is not None:
+            keys.append(cast)
+    return keys
+
+
 def _invert_categorical_replace(replace: dict) -> dict[Any, Any]:
     """``{label: code}`` → ``{code: label}`` (+ int/float-ключи для lookup)."""
     inv: dict[Any, Any] = {}
@@ -141,16 +180,7 @@ def _invert_categorical_replace(replace: dict) -> dict[Any, Any]:
             continue
         if code is None or (isinstance(code, float) and np.isnan(code)):
             continue
-        keys = [code]
-        if isinstance(code, bool):
-            pass
-        elif isinstance(code, (int, np.integer)):
-            keys.append(int(code))
-            keys.append(float(code))
-        elif isinstance(code, (float, np.floating)) and float(code).is_integer():
-            keys.append(int(code))
-            keys.append(float(code))
-        for key in keys:
+        for key in _lookup_variants(code):
             if key in inv:
                 inv[key] = _prefer_category_label(inv[key], label)
             else:
@@ -158,25 +188,63 @@ def _invert_categorical_replace(replace: dict) -> dict[Any, Any]:
     return inv
 
 
+def _extend_inverse_with_mapping(inv: dict[Any, Any], mapping: Any) -> dict[Any, Any]:
+    """Добавить в inverse-карту закодированные значения ``woe_cat`` → label.
+
+    ``prepare`` для ``woe_cat`` делает ``series.map(mapping)``, поэтому в
+    output модели (и в train-плоскости) FILIAL/GIBDD лежат WoE-числами.
+    Ключ mapping — код из ``replace`` (или сам label, если replace пуст).
+    """
+    if not isinstance(mapping, dict) or not mapping:
+        return inv
+    for key, encoded in mapping.items():
+        if encoded is None:
+            continue
+        try:
+            if pd.isna(encoded):
+                continue
+        except (TypeError, ValueError):
+            pass
+        matched = any(k in inv for k in _lookup_variants(key))
+        label = _decode_category_value(key, inv) if matched else key
+        for enc_key in _lookup_variants(encoded):
+            if enc_key in inv:
+                inv[enc_key] = _prefer_category_label(inv[enc_key], label)
+            else:
+                inv[enc_key] = label
+    return inv
+
+
+def _build_label_map(feat: Any) -> dict[Any, Any]:
+    """inverse-карта feature: код→label и (для woe_cat) WoE→label."""
+    inv = _invert_categorical_replace(getattr(feat, "replace", None) or {})
+    encoding = str(getattr(feat, "encoding", "") or "")
+    if encoding == "WoE_cat_to_num":
+        inv = _extend_inverse_with_mapping(inv, getattr(feat, "mapping", None))
+    return inv
+
+
 def build_category_label_maps(clf_cfg: Any, rg_cfg: Any) -> dict[str, dict[Any, Any]]:
-    """col → (code → label) из clf+rg ``model_config.replace``; shared rg → ``*__rg``."""
+    """col → (plane value → label) из clf+rg ``model_config``; shared → ``*__rg``."""
     maps: dict[str, dict[Any, Any]] = {}
     clf_names: set[str] = set()
     for feat in getattr(clf_cfg, "features", None) or []:
         name = getattr(feat, "name", None)
-        replace = getattr(feat, "replace", None) or {}
-        if not name or not _is_categorical_replace(replace):
+        if not name or not _is_categorical_replace(
+            getattr(feat, "replace", None)
+        ) and str(getattr(feat, "encoding", "") or "") != "WoE_cat_to_num":
             continue
-        inv = _invert_categorical_replace(replace)
+        inv = _build_label_map(feat)
         if inv:
             maps[name] = inv
             clf_names.add(name)
     for feat in getattr(rg_cfg, "features", None) or []:
         name = getattr(feat, "name", None)
-        replace = getattr(feat, "replace", None) or {}
-        if not name or not _is_categorical_replace(replace):
+        if not name or not _is_categorical_replace(
+            getattr(feat, "replace", None)
+        ) and str(getattr(feat, "encoding", "") or "") != "WoE_cat_to_num":
             continue
-        inv = _invert_categorical_replace(replace)
+        inv = _build_label_map(feat)
         if not inv:
             continue
         key = f"{name}__rg" if name in clf_names else name
@@ -222,6 +290,15 @@ def _decode_category_value(value: Any, inv: dict[Any, Any] | None) -> Any:
     raw = value.item() if hasattr(value, "item") else value
     if raw in inv:
         return inv[raw]
+    if isinstance(raw, str):
+        try:
+            number = float(raw)
+        except ValueError:
+            number = None
+        if number is not None:
+            for key in _lookup_variants(number):
+                if key in inv:
+                    return inv[key]
     if isinstance(raw, (float, np.floating)) and float(raw).is_integer():
         as_int = int(raw)
         if as_int in inv:
@@ -255,42 +332,16 @@ def _drift_metrics(
     *,
     n_bins: int = 100,
     categorical_columns: Iterable[str] = (),
-) -> tuple[pd.DataFrame, dict[str, str]]:
-    """PSI/KL/JS через внутреннюю ``outboxml.datadrift.DataDrift`` (API wheel: review)."""
-    from outboxml.datadrift import DataDrift
-    from outboxml.monitoring_result import DataContext
+) -> tuple[pd.DataFrame, dict[Any, str]]:
+    """PSI/KL/JS — ``pipeline.drift_metrics`` (квантильные бины + NaN-бин)."""
+    from pipeline.drift_metrics import compute_metrics
 
-    # review() фитит LabelEncoder на train и падает на transform(prod), если в
-    # prod есть код, которого нет в train (rg-фильтр выкидывает редкие коды).
-    # Кат-колонки переводим в общие коды train∪prod — разбиение по значениям
-    # то же, что у LabelEncoder, метрики по-прежнему считает библиотека.
-    cat_set = {str(c) for c in categorical_columns}
-    shared = [c for c in x_train.columns if c in x_prod.columns and str(c) in cat_set]
-    if shared:
-        x_train = x_train.copy()
-        x_prod = x_prod.copy()
-        for col in shared:
-            tr = x_train[col].astype("string")
-            te = x_prod[col].astype("string")
-            codes = sorted(set(tr.dropna().unique()) | set(te.dropna().unique()))
-            mapping = {c: i for i, c in enumerate(codes)}
-            x_train[col] = tr.map(mapping).astype(float)
-            x_prod[col] = te.map(mapping).astype(float)
-
-    drift = DataDrift(
-        full_calc=False,
-        columns_to_exclude=[],
+    return compute_metrics(
+        x_train,
+        x_prod,
         n_bins=n_bins,
-        dif_len_string=100,
+        categorical_columns=categorical_columns,
     )
-    # p/q=0 → inf/nan по определению PSI: ожидаемо, не шумим warn'ами
-    with np.errstate(divide="ignore", invalid="ignore"):
-        raw = drift.review(DataContext(X_train=x_train, X_test=x_prod))
-    types = dict(drift.types_dict)
-    if raw.empty:
-        return pd.DataFrame(columns=["col", "PSI", "KL", "JS"]), types
-    out = raw.rename_axis("col").reset_index()
-    return out[["col", "PSI", "KL", "JS"]], types
 
 
 def _decoded_stats(
@@ -299,36 +350,20 @@ def _decoded_stats(
     control: pd.DataFrame,
     *,
     categorical_columns: Iterable[str] = (),
-    types: dict[str, str] | None = None,
+    types: dict[Any, str] | None = None,
     dif_len: int = 100,
 ) -> pd.DataFrame:
-    """TYPE и статистики — ``_drift_calc`` outboxml по decode-значениям (labels)."""
-    from outboxml.datadrift import DataDrift
+    """TYPE и статистики — ``drift_metrics`` по decode-значениям (labels)."""
+    from pipeline.drift_metrics import decoded_stats
 
-    drift = DataDrift(dif_len_string=dif_len)
-    types = types or {}
-    cat_set = {str(c) for c in categorical_columns}
-    stats: list[dict[str, Any]] = []
-    for col in out["col"]:
-        if col not in base.columns or col not in control.columns:
-            stats.append({})
-            continue
-        col_type = (
-            "CATEGORICAL"
-            if col in cat_set or types.get(col) == "CATEGORICAL"
-            else "NUMERICAL"
-        )
-        try:
-            res = drift._drift_calc(
-                base[col], control[col], label=col, type=col_type
-            )
-            res.pop("col", None)
-            res.pop("date", None)
-            stats.append(res)
-        except Exception as exc:
-            logger.error("datadrift stats failed || col=%s || %s", col, exc)
-            stats.append({})
-    return pd.concat([out.reset_index(drop=True), pd.DataFrame(stats)], axis=1)
+    return decoded_stats(
+        out,
+        base,
+        control,
+        categorical_columns=categorical_columns,
+        types=types,
+        dif_len=dif_len,
+    )
 
 
 def _feature_frame(df: pd.DataFrame, features: Iterable[str]) -> pd.DataFrame:
@@ -425,7 +460,7 @@ def compute_datadrift(
     prod_labels: pd.DataFrame | None = None,
     categorical_columns: Iterable[str] | None = None,
 ) -> pd.DataFrame:
-    """PSI/KL/JS (outboxml.datadrift) на encoded; ``dif_*`` из labels; missing → пустой PSI."""
+    """PSI/KL/JS (drift_metrics) на encoded; ``dif_*`` из labels; missing → пустой PSI."""
     run_date = run_date or datetime.now().date()
     feat_list = [c for c in features if c not in META_COLS]
     parts: list[pd.DataFrame] = []
@@ -853,6 +888,44 @@ def load_model_pair(stem: str, *, pickle_override: str = "") -> tuple[Any, Any]:
     return group[0], group[1]
 
 
+def _normalize_categorical_replace_keys(cfg: Any) -> Any:
+    """Ключи ``replace`` → UPPER: prepare() апперкейсит значения до lookup.
+
+    ``to_str()`` в ``prepare_categorical_feature_series`` делает ``.upper()``,
+    поэтому lower/title-ключи в pickle не матчатся и все значения уходят в
+    ``default`` — категориальный дрейф маскировался бы (PSI≈0). Сами метки
+    в label_maps не трогаем (человекочитаемый регистр).
+    """
+    features: list[Any] = []
+    changed = False
+    for feat in getattr(cfg, "features", None) or []:
+        replace = getattr(feat, "replace", None)
+        if isinstance(replace, dict) and any(
+            isinstance(k, str) and k != k.upper() for k in replace
+        ):
+            normalized = {
+                k.upper() if isinstance(k, str) else k: v
+                for k, v in replace.items()
+            }
+            if len(normalized) != len(replace):
+                logger.warning(
+                    "replace keys collide after .upper() || col=%s || keys=%s",
+                    getattr(feat, "name", ""),
+                    list(replace)[:10],
+                )
+            feat = feat.model_copy(update={"replace": normalized})
+            changed = True
+            logger.info(
+                "replace keys upper || col=%s || n=%s",
+                getattr(feat, "name", ""),
+                len(normalized),
+            )
+        features.append(feat)
+    if not changed:
+        return cfg
+    return cfg.model_copy(update={"features": features})
+
+
 def _prepare_with_config(
     data: pd.DataFrame,
     cfg: Any,
@@ -862,6 +935,8 @@ def _prepare_with_config(
 ) -> pd.DataFrame:
     """``prepare_dataset`` с сохранёнными encoding из ``model_config`` (без fit)."""
     from outboxml.core.data_prepare import prepare_dataset
+
+    cfg = _normalize_categorical_replace_keys(cfg)
 
     out = prepare_dataset(
         group_name=stem,
@@ -951,7 +1026,8 @@ def _ensure_feature_columns(
     """Добавить отсутствующие feature-колонки как NaN (чтобы prepare не упал).
 
     Входной JSON ОИСУУ обычно содержит весь набор; если чего-то нет —
-    пишем ALERT и считаем колонку пропуском.
+    пишем ALERT и считаем колонку пропуском. Relative-фичи (``RATIO``)
+    здесь не проверяем: их считает prepare из numerator/denominator.
     """
     missing: list[str] = []
     names: list[str] = []
@@ -960,7 +1036,7 @@ def _ensure_feature_columns(
         if name:
             names.append(str(name))
     for rel in getattr(cfg, "relative_features", None) or []:
-        for attr in ("name", "numerator", "denominator"):
+        for attr in ("numerator", "denominator"):
             value = getattr(rel, attr, None)
             if value:
                 names.append(str(value))
@@ -1129,6 +1205,18 @@ def apply_prod_filter(
             if decoded is not None:
                 mask = decoded.isin(wanted)
                 mode = "decoded"
+            else:
+                logger.warning(
+                    "ALERT prod_filter gibdd not applied || stem=%s track=%s || "
+                    "нет label-карты для %s, значения не совпали с %s || "
+                    "uniq=%s || shape=%s",
+                    stem,
+                    track,
+                    _GIBDD_COL,
+                    _GIBDD_EXCLUDE,
+                    list(out[_GIBDD_COL].dropna().unique())[:5],
+                    tuple(out.shape),
+                )
         n0 = len(out)
         out = out.loc[~mask].copy()
         logger.info(
@@ -1178,11 +1266,13 @@ def apply_prod_filter(
             )
         else:
             logger.warning(
-                "prod_filter filial skipped || stem=%s track=%s || значения %s не "
-                "совпали с названиями ни напрямую, ни после decode || shape=%s",
+                "ALERT prod_filter filial not applied || stem=%s track=%s || "
+                "значения %s не совпали с названиями ни напрямую, ни после "
+                "decode (нет карты / иное кодирование) || sample=%s || shape=%s",
                 stem,
                 track,
                 _FILIAL_COL,
+                list(out[_FILIAL_COL].dropna().unique())[:5],
                 tuple(out.shape),
             )
     elif filials:
