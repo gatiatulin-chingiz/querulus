@@ -244,9 +244,18 @@ def compute_metrics(
 # =============================================================================
 
 
+def _py_scalar(value: Any) -> Any:
+    """numpy-скаляр → Python (numpy 2 печатает ``np.float32(0.9)`` в отчёте)."""
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float):
+        return float(f"{value:.7g}")
+    return value
+
+
 def _mode(series: pd.Series) -> Any:
     values = series.mode(dropna=False)
-    return values.iloc[0] if len(values) else None
+    return _py_scalar(values.iloc[0]) if len(values) else None
 
 
 def _mean(series: pd.Series, categorical: bool) -> float:
@@ -257,9 +266,10 @@ def _mean(series: pd.Series, categorical: bool) -> float:
 
 
 def _diff_str(left: pd.Series, right: pd.Series, limit: int) -> str:
-    uniq_left = set(left.unique())
-    uniq_right = set(right.unique())
-    return str(list(uniq_left - uniq_right))[:limit]
+    uniq_left = {_py_scalar(v) for v in left.unique() if not pd.isna(v)}
+    uniq_right = {_py_scalar(v) for v in right.unique() if not pd.isna(v)}
+    diff = sorted(uniq_left - uniq_right, key=str)
+    return str(diff)[:limit]
 
 
 def _column_stats(

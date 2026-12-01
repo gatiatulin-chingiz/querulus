@@ -29,11 +29,15 @@ from outboxml.core.pydantic_models import (  # noqa: E402
 from pipeline.datadrift import (  # noqa: E402
     _GIBDD_COL,
     _FILIAL_COL,
+    _drift_parts_for_route,
     _normalize_categorical_replace_keys,
     _prepare_with_config,
     apply_prod_filter,
     build_category_label_maps,
     decode_category_columns,
+    features_from_model_configs,
+    prepare_prod_like_service,
+    prepare_train_like_service,
 )
 
 
@@ -191,6 +195,66 @@ class ProdFilterEncodedTests(unittest.TestCase):
         )
         out = apply_prod_filter(prod, stem="t", track="input")
         self.assertEqual(out[_GIBDD_COL].tolist(), ["Нет"])
+
+
+class InputRouteFeatureRestrictionTests(unittest.TestCase):
+    """FE-фичи считает сервис: в input-треке (запрос ОИСУУ) их быть не должно."""
+
+    def _report(self, *, restrict: bool) -> pd.DataFrame:
+        clf = _model(
+            [
+                _feature("APPLICANT_AGE", encoding="to_float"),
+                _feature("FE_DERIVED", encoding="to_float"),
+            ]
+        )
+        rg = ModelConfig(
+            name="test_rg",
+            features=[_feature("APPLICANT_AGE", encoding="to_float")],
+        )
+        clf_dict = {"model_config": clf.model_dump()}
+        rg_dict = {"model_config": rg.model_dump()}
+        train_raw = pd.DataFrame(
+            {
+                "APPLICANT_AGE": [30.0, 40.0, 50.0, 60.0],
+                "FE_DERIVED": [1.0, 2.0, 3.0, 4.0],
+            }
+        )
+        train_clf, train_rg = prepare_train_like_service(
+            train_raw, stem="t_restrict", clf=clf_dict, rg=rg_dict
+        )
+        prod_raw = pd.DataFrame({"APPLICANT_AGE": [31.0, 41.0, 51.0]})
+        prod_clf, prod_rg = prepare_prod_like_service(
+            prod_raw, stem="t_restrict", clf=clf_dict, rg=rg_dict, track="input"
+        )
+        maps = build_category_label_maps(clf, rg)
+        state = {
+            "stem": "t_restrict",
+            "train_clf": train_clf,
+            "train_rg": train_rg,
+            "label_maps": maps,
+            "train_clf_labels": decode_category_columns(train_clf, maps),
+            "train_rg_labels": decode_category_columns(train_rg, maps),
+            "wanted": features_from_model_configs(clf, rg),
+            "feat_source": "config",
+            "clf_name": "test_model",
+            "rg_name": "test_rg",
+            "clf_feat_names": {"APPLICANT_AGE", "FE_DERIVED"},
+        }
+        kwargs = {"restrict_to": set(prod_raw.columns)} if restrict else {}
+        parts = _drift_parts_for_route(
+            state, prod_clf, prod_rg, track="input", **kwargs
+        )
+        return pd.concat(parts, ignore_index=True)
+
+    def test_engineered_feature_excluded_from_input_route(self):
+        report = self._report(restrict=True)
+        self.assertNotIn("FE_DERIVED", set(report["col"]))
+        self.assertIn("APPLICANT_AGE", set(report["col"]))
+        self.assertIn("APPLICANT_AGE__rg", set(report["col"]))
+
+    def test_without_restriction_feature_is_reported(self):
+        report = self._report(restrict=False)
+        self.assertIn("FE_DERIVED", set(report["col"]))
 
 
 if __name__ == "__main__":

@@ -1581,17 +1581,44 @@ def _drift_parts_for_route(
     prod_rg: pd.DataFrame,
     *,
     track: str,
+    restrict_to: Iterable[str] | None = None,
 ) -> list[pd.DataFrame]:
-    """PSI/KL/JS для одной модели на одной prod-плоскости (clf + rg части)."""
+    """PSI/KL/JS для одной модели на одной prod-плоскости (clf + rg части).
+
+    ``restrict_to`` — колонки, реально пришедшие в запросе (input-трек):
+    FE-фичи считает сервис, в ОИСУУ→SPR их нет, drift по NaN-заглушкам
+    бессмыслен.
+    """
     stem = state["stem"]
     train_clf, train_rg = state["train_clf"], state["train_rg"]
     label_maps = state["label_maps"]
+
+    wanted = list(state["wanted"])
+    excluded: list[str] = []
+    if restrict_to is not None:
+        present = {str(c) for c in restrict_to}
+        kept: list[str] = []
+        for col in wanted:
+            base = str(col)
+            if base.endswith("__rg"):
+                base = base[: -len("__rg")]
+            (kept if base in present else excluded).append(str(col))
+        wanted = kept
+    if excluded:
+        logger.info(
+            "datadrift input features limited || stem=%s || track=%s || kept=%s || "
+            "not_in_request=%s",
+            stem,
+            track,
+            len(wanted),
+            excluded,
+        )
 
     prod_labels_clf = decode_category_columns(prod_clf, label_maps)
     prod_labels_rg = decode_category_columns(prod_rg, label_maps)
 
     features, missing = resolve_drift_features(
-        state["wanted"],
+        wanted,
         train_clf,
         prod_clf,
         stem=stem,
@@ -1744,6 +1771,7 @@ def main() -> int:
                     rg=state["rg"],
                     track=track,
                 )
+                route_kwargs = {"restrict_to": set(prod_raw.columns)}
             else:
                 prod = _prod_features_for_model(
                     raw,
@@ -1768,12 +1796,14 @@ def main() -> int:
                     stem=stem,
                     track=track,
                 )
+                route_kwargs = {}
             parts.extend(
                 _drift_parts_for_route(
                     state,
                     prod_clf,
                     prod_rg,
                     track=track,
+                    **route_kwargs,
                 )
             )
 

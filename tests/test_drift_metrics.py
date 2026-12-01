@@ -240,5 +240,26 @@ class IntervalPlaneTests(unittest.TestCase):
         self.assertLess(float(out.iloc[0]["PSI"]), 0.05)
 
 
+class StatsDisplayTests(unittest.TestCase):
+    def test_diff_string_has_no_numpy_repr(self):
+        base = pd.Series([0.9, 1.2], dtype="float32")
+        control = pd.Series([0.9], dtype="float32")
+        dif = dm._diff_str(base, control, 100)
+        self.assertNotIn("np.", dif)
+        self.assertIn("1.2", dif)
+        self.assertNotIn("0.9", dif)
+
+    def test_diff_string_int32(self):
+        base = pd.Series([2022, 2023], dtype="int32")
+        control = pd.Series([2024], dtype="int32")
+        dif = dm._diff_str(base, control, 100)
+        self.assertEqual(dif, "[2022, 2023]")
+
+    def test_mode_returns_python_scalar(self):
+        mode = dm._mode(pd.Series([0.9, 0.9, 1.2], dtype="float32"))
+        self.assertIsInstance(mode, float)
+        self.assertEqual(mode, 0.9)
+
+
 if __name__ == "__main__":
     unittest.main()
