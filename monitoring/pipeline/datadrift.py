@@ -12,10 +12,11 @@
         (main/second_response.df.output), без повторного prepare;
   * PSI/KL/JS — движок из ``config.DEFAULT_DRIFT_ENGINE`` (env ``DRIFT_ENGINE``):
     ``native`` — ``pipeline.drift_metrics`` (квантильные бины + NaN-бин);
-    ``mldataworker`` — библиотечный ``mldataworker.datadrift.DataDrift``:
-    100 бинов без NaN-бина (``compute_probs`` кладёт среднее вместо доли
-    NaN), категории перекодируются общим LabelEncoder. Числа движков
-    несравнимы — при переключении чистить историю таблицы;
+    ``mldataworker`` — ``mldataworker.datadrift.DataDrift`` тем же вызовом,
+    что архивный ``MonitoringManager`` (архив datadrift_*_calc/main.py):
+    ``DataDrift(...).report(X_train, X_test)``; если в сборке только новый
+    API — ``review(DataContext)``. Числа движков несравнимы — при
+    переключении чистить историю таблицы;
   * история — скользящие окна ``_DRIFT_WINDOW_DAYS`` дней по ``time_stamp``:
     PSI точки на дату D — на prod-строках ``D-13 … D`` (``date`` = последний
     день окна), поэтому в Grafana видно, как дрифт менялся. Сегодняшний
@@ -365,37 +366,15 @@ def _drift_metrics(
     )
 
 
-def _import_mldataworker() -> tuple[type, type]:
-    """DataDrift/DataContext из ``mldataworker``.
-
-    Локально пакет называется ``outboxml`` (новое имя) — подменяем имя
-    в ``sys.modules``, код дрифта при этом всегда импортирует mldataworker.
-    """
+def _import_mldataworker() -> type:
+    """``mldataworker.datadrift.DataDrift`` (контур)."""
     try:
         from mldataworker.datadrift import DataDrift
-        from mldataworker.monitoring_result import DataContext
-
-        return DataDrift, DataContext
-    except ImportError:
-        pass
-    try:
-        import outboxml
-        import outboxml.datadrift
-        import outboxml.monitoring_result
     except ImportError as exc:
         raise RuntimeError(
             "DRIFT_ENGINE=mldataworker, но пакет mldataworker не установлен"
         ) from exc
-    sys.modules.setdefault("mldataworker", outboxml)
-    sys.modules.setdefault("mldataworker.datadrift", outboxml.datadrift)
-    sys.modules.setdefault("mldataworker.monitoring_result", outboxml.monitoring_result)
-    logger.warning(
-        "package mldataworker not found — using installed outboxml (same code)"
-    )
-    from mldataworker.datadrift import DataDrift
-    from mldataworker.monitoring_result import DataContext
-
-    return DataDrift, DataContext
+    return DataDrift
 
 
 def _mldataworker_drift_metrics(
@@ -405,8 +384,12 @@ def _mldataworker_drift_metrics(
     n_bins: int = 100,
     categorical_columns: Iterable[str] = (),
 ) -> tuple[pd.DataFrame, dict[Any, str]]:
-    """PSI/KL/JS — ``mldataworker.datadrift.DataDrift`` (API wheel: ``review``)."""
-    DataDrift, DataContext = _import_mldataworker()
+    """PSI/KL/JS — ``mldataworker.datadrift.DataDrift``.
+
+    В контуре API — ``report`` (так архивный ``MonitoringManager``);
+    в новом wheel — ``review(DataContext)``.
+    """
+    DataDrift = _import_mldataworker()
     cats = [
         c
         for c in categorical_columns
@@ -431,7 +414,12 @@ def _mldataworker_drift_metrics(
 
     lib = DataDrift(n_bins=n_bins, full_calc=False)
     with np.errstate(divide="ignore", invalid="ignore"):
-        result = lib.review(DataContext(X_train=x_train_c, X_test=x_prod_c))
+        if hasattr(lib, "report"):
+            result = lib.report(x_train_c, x_prod_c)
+        else:
+            from mldataworker.monitoring_result import DataContext
+
+            result = lib.review(DataContext(X_train=x_train_c, X_test=x_prod_c))
     if not {"PSI", "KL", "JS"}.intersection(result.columns):
         result = result.T
     result = result.reset_index().rename(columns={"index": "col"})

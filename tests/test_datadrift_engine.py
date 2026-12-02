@@ -31,6 +31,25 @@ def _frame(n: int = 30) -> pd.DataFrame:
     )
 
 
+def _ensure_mldataworker() -> bool:
+    """Локально пакет называется outboxml — алиас только для тестов."""
+    try:
+        datadrift._import_mldataworker()
+        return True
+    except RuntimeError:
+        pass
+    try:
+        import outboxml
+        import outboxml.datadrift
+        import outboxml.monitoring_result
+    except ImportError:
+        return False
+    sys.modules.setdefault("mldataworker", outboxml)
+    sys.modules.setdefault("mldataworker.datadrift", outboxml.datadrift)
+    sys.modules.setdefault("mldataworker.monitoring_result", outboxml.monitoring_result)
+    return True
+
+
 class NativeEngineTests(unittest.TestCase):
     def test_native_is_default(self):
         x_train, x_prod = _frame(), _frame()
@@ -46,10 +65,27 @@ class NativeEngineTests(unittest.TestCase):
 
 class MldataworkerEngineTests(unittest.TestCase):
     def setUp(self):
-        try:
-            datadrift._import_mldataworker()
-        except RuntimeError:
-            self.skipTest("mldataworker/outboxml not installed")
+        if not _ensure_mldataworker():
+            self.skipTest("mldataworker not installed")
+
+    def test_uses_report_when_available(self):
+        class StubDrift:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+            def report(self, x_train, x_prod):
+                rows = {
+                    c: {"PSI": 0.5, "KL": 0.1, "JS": 0.05} for c in x_train.columns
+                }
+                return pd.DataFrame(rows).T
+
+        with mock.patch.object(datadrift, "_import_mldataworker", return_value=StubDrift):
+            got, types = datadrift._drift_metrics(
+                _frame(), _frame(), categorical_columns=("cat",), engine="mldataworker"
+            )
+        self.assertEqual(list(got["col"]), ["num", "cat"])
+        self.assertEqual(got["PSI"].tolist(), [0.5, 0.5])
+        self.assertEqual(types, {"num": "NUMERICAL", "cat": "CATEGORICAL"})
 
     def test_metrics_with_unseen_category(self):
         x_train = _frame()
