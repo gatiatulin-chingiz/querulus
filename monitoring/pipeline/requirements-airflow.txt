@@ -1,5 +1,5 @@
 # Install into Airflow image WITHOUT upgrading Airflow's SQLAlchemy.
-# outboxml поставляется volume'ом (инсталляция из .venv), не pip.
+# mldataworker ставится отдельно (make venv, --no-deps), не pip здесь.
 pandas>=2.0,<3
 numpy>=1.24,<3
 pyodbc>=5.0,<6
@@ -9,15 +9,15 @@ loguru>=0.7,<1
 # mldataworker.core.prepared_datasets импортирует tqdm
 tqdm>=4,<5
 pretty_html_table>=0.1,<1
-# outboxml.datadrift (wheel API): extractors→outboxml.config→environs
+# mldataworker.datadrift (wheel API): extractors→mldataworker.config→environs
 environs>=9,<12
-# outboxml.extractors импортирует polars на уровне модуля
+# mldataworker.extractors импортирует polars на уровне модуля
 polars>=1.0,<2
-# outboxml.monitoring_result→core.data_prepare: optbinning (+pydantic для ModelConfig)
+# mldataworker.monitoring_result→core.data_prepare: optbinning (+pydantic для ModelConfig)
 optbinning>=0.17,<1
 pydantic>=2,<3
 typing_extensions>=4.5
-# outboxml.core.utils импортирует mlflow на уровне модуля
+# mldataworker.core.utils импортирует mlflow на уровне модуля
 mlflow>=2.0,<4
 # pydantic v2 ModelConfig с EmailStr
 email-validator>=2

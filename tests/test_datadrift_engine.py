@@ -22,6 +22,8 @@ import pipeline.datadrift as datadrift  # noqa: E402
 from pipeline.drift_metrics import compute_metrics  # noqa: E402
 from pipeline.settings import _resolve_drift_engine  # noqa: E402
 
+import _mldataworker_shim  # noqa: E402
+
 
 def _frame(n: int = 30) -> pd.DataFrame:
     return pd.DataFrame(
@@ -33,27 +35,8 @@ def _frame(n: int = 30) -> pd.DataFrame:
 
 
 def _ensure_mldataworker() -> bool:
-    """Локально пакет называется outboxml — подмена только для тестов.
-
-    Модуль-обёртка называется ``mldataworker``, иначе прод-защита импорта
-    (``_import_mldataworker``) отвергает подмену.
-    """
-    try:
-        datadrift._import_mldataworker()
-        return True
-    except RuntimeError:
-        pass
-    try:
-        import outboxml.datadrift
-        import outboxml.monitoring_result
-    except ImportError:
-        return False
-    pkg = types.ModuleType("mldataworker")
-    pkg.__path__ = []  # type: ignore[attr-defined]
-    sys.modules.setdefault("mldataworker", pkg)
-    sys.modules.setdefault("mldataworker.datadrift", outboxml.datadrift)
-    sys.modules.setdefault("mldataworker.monitoring_result", outboxml.monitoring_result)
-    return True
+    """Настоящий mldataworker или локальный шим на outboxml (только тесты)."""
+    return _mldataworker_shim.ensure()
 
 
 class NativeEngineTests(unittest.TestCase):
@@ -139,7 +122,7 @@ class MldataworkerEngineTests(unittest.TestCase):
 
 
 class MldataworkerImportGuardTests(unittest.TestCase):
-    def test_rejects_outboxml_alias(self):
+    def test_rejects_foreign_package(self):
         fake_pkg = types.ModuleType("outboxml")
         fake_drift = types.ModuleType("mldataworker.datadrift")
         fake_drift.DataDrift = object
@@ -151,19 +134,8 @@ class MldataworkerImportGuardTests(unittest.TestCase):
                 datadrift._import_mldataworker()
 
 
-class DriftUnpickleAliasTests(unittest.TestCase):
-    def test_maps_mldataworker_to_outboxml(self):
-        try:
-            from outboxml.core.pydantic_models import ModelConfig
-        except ImportError:
-            self.skipTest("outboxml not installed")
-        up = datadrift._DriftConfigUnpickler(io.BytesIO(b""))
-        self.assertIs(
-            up.find_class("mldataworker.core.pydantic_models", "ModelConfig"),
-            ModelConfig,
-        )
-
-    def test_stubs_are_not_aliased(self):
+class DriftUnpickleStubTests(unittest.TestCase):
+    def test_model_classes_are_stubbed(self):
         up = datadrift._DriftConfigUnpickler(io.BytesIO(b""))
         stub = up.find_class("mldataworker.models", "SomeModel")
         self.assertEqual(stub.__name__, "SomeModel")

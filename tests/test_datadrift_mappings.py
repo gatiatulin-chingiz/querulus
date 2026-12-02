@@ -21,7 +21,12 @@ if str(MONITORING_ROOT) not in sys.path:
 if "pyodbc" not in sys.modules:
     sys.modules["pyodbc"] = types.ModuleType("pyodbc")
 
-from outboxml.core.pydantic_models import (  # noqa: E402
+import _mldataworker_shim  # noqa: E402
+
+if not _mldataworker_shim.ensure():
+    raise unittest.SkipTest("mldataworker (или локальный outboxml-шим) не установлен")
+
+from mldataworker.core.pydantic_models import (  # noqa: E402
     FeatureModelConfig,
     ModelConfig,
 )

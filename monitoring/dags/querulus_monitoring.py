@@ -15,7 +15,6 @@ Synthetic: ``QUERULUS_USE_SYNTHETIC=1`` → local/synthetic/run_*.py
     prepare  →  errors
              →  datadrift   →  is_monday_alert  →  alert_email
              →  fin_effect
-             →  is_parity_check  →  parity_check  (диагностика, по умолчанию вкл.)
 
   prepare          — clone + venv + test (ранний fail без записи в Motor)
   errors/…         — снова clone + venv + make <этап> (диск между pod не шарится)
@@ -39,11 +38,6 @@ DEBUG = False
 # True → alert_email в любой день (без Airflow Variable / env на scheduler).
 # После проверки верни False — иначе письмо будет каждый daily run.
 FORCE_ALERT = True
-# True → диагностический прогон prepare_dataset (mldataworker vs outboxml)
-# после prepare. Тяжёлый (Hive + двойной prepare) и падает с exit 2, если
-# результаты расходятся. Включён по умолчанию для разовой сверки: после
-# результата поставь False. Env PARITY_CHECK=0|1 переопределяет без правки.
-PARITY_CHECK = True
 
 # Contour GitLab: clone → каталог querulus_monitoring/ (= корень pipeline)
 git_path = Variable.get(
@@ -90,19 +84,6 @@ def _is_monday_alert(**context) -> bool:
     return int(when.weekday()) == weekday
 
 
-def _parity_check_enabled(**context) -> bool:  # noqa: ARG001
-    """ShortCircuit: parity-прогон; env PARITY_CHECK=0|1 — override константы.
-
-    Включён по умолчанию (константа PARITY_CHECK): таска тяжёлая
-    (Hive + двойной prepare_dataset) и нужна для разовой сверки
-    mldataworker vs outboxml. После результата — PARITY_CHECK=False.
-    """
-    raw = os.environ.get("PARITY_CHECK", "").strip()
-    if raw:
-        return _truthy(raw)
-    return PARITY_CHECK
-
-
 def _build_bash_dag():
     """Local: скрипты уже на диске (volume), без clone и без PVC."""
     from airflow.operators.bash import BashOperator
@@ -128,7 +109,6 @@ def _build_bash_dag():
         errors_cmd = f"python {pipeline}/errors.py"
         drift_cmd = f"python {pipeline}/datadrift.py"
         fin_cmd = f"python {pipeline}/fin_effect.py"
-    parity_cmd = f"python {pipeline}/check_mldataworker_parity.py"
 
     with DAG(
         dag_id=task_name,
@@ -150,14 +130,6 @@ def _build_bash_dag():
             task_id="alert_email",
             bash_command=f"python {pipeline}/alert_email.py",
         )
-        is_parity_check = ShortCircuitOperator(
-            task_id="is_parity_check",
-            python_callable=_parity_check_enabled,
-        )
-        parity_check = BashOperator(
-            task_id="parity_check",
-            bash_command=parity_cmd,
-        )
         metrics = [run_errors, run_datadrift, run_fin_effect]
         if use_synth and generate and synth_dir:
             # Сначала генерим фиктивные данные, потом считаем метрики
@@ -168,8 +140,6 @@ def _build_bash_dag():
             generate_synthetic >> metrics
         # Три метрики параллельно → гейт понедельника → письмо
         metrics >> is_monday_alert >> alert_email
-        # Диагностика mldataworker vs outboxml — отдельная ветка (по умолчанию вкл.)
-        is_parity_check >> parity_check
     return dag
 
 
@@ -304,11 +274,6 @@ def _build_k8s_dag():
     if retro_path:
         user_env["FIN_EFFECT_RETRO_PATH"] = retro_path
 
-    # Аргументы parity-таски (например "--limit 20000"); пусто = все строки
-    parity_args = Variable.get("querulus_parity_args", default_var="")
-    if parity_args:
-        user_env["PARITY_ARGS"] = parity_args
-
     # Пути Hadoop/Hive внутри образа контура (нужны datadrift → Hive)
     system_env = {
         "HIVE_CONF_DIR": "/etc/hive/conf",
@@ -407,19 +372,8 @@ echo "=== [{label}] DONE ==="
             "alert_email",
             _bootstrap_cmd(make_targets="alert_email", label="alert_email"),
         )
-        # Диагностика prepare_dataset: mldataworker vs outboxml (по умолчанию вкл.)
-        is_parity_check = ShortCircuitOperator(
-            task_id="is_parity_check",
-            python_callable=_parity_check_enabled,
-        )
-        parity_check = _k8s_task(
-            "parity_check",
-            _bootstrap_cmd(make_targets="parity", label="parity"),
-        )
 
-        prepare >> [errors, datadrift, fin_effect, is_parity_check]
-        [errors, datadrift, fin_effect] >> is_monday_alert >> alert_email
-        is_parity_check >> parity_check
+        prepare >> [errors, datadrift, fin_effect] >> is_monday_alert >> alert_email
     return dag
 
 

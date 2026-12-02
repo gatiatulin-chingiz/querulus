@@ -30,9 +30,10 @@ x-airflow-common: &airflow-common
     LOCAL_SYNTHETIC_DIR: /opt/querulus/monitoring/local/synthetic
     SYNTHETIC_DATA_DIR: /opt/querulus/monitoring/local/synthetic/data
     GENERATE_SCRIPT: /opt/querulus/monitoring/local/synthetic/generate.py
-    # /opt/outboxml_wheel — установленный wheel outboxml (из .venv хоста),
-    # иначе из /opt/querulus_repo подтягивается старый исходник без monitoring_result
-    PYTHONPATH: /opt/outboxml_wheel:/opt/querulus/monitoring:/opt/querulus_repo:/opt/querulus_repo/examples/querulus/src
+    # Локально mldataworker не ставится (VSK PyPI недоступен вне контура):
+    # synthetic-прогоны считают PSI собственным движком pipeline.drift_metrics
+    DRIFT_ENGINE: "native"
+    PYTHONPATH: /opt/querulus/monitoring:/opt/querulus_repo:/opt/querulus_repo/examples/querulus/src
     PIPELINE_DIR: /opt/querulus/monitoring/pipeline
   volumes:
     - ../dags:/opt/airflow/dags
@@ -41,8 +42,6 @@ x-airflow-common: &airflow-common
     - ../pipeline:/opt/querulus/monitoring/pipeline
     - ./synthetic:/opt/querulus/monitoring/local/synthetic
     - ../../../..:/opt/querulus_repo:ro
-    # путь к пакету outboxml из локального .venv (Linux: .venv/lib/python*/site-packages/outboxml)
-    - ${OUTBOXML_WHEEL_DIR:-../../../../.venv/Lib/site-packages/outboxml}:/opt/outboxml_wheel/outboxml:ro
   depends_on:
     mssql-init:
       condition: service_completed_successfully

@@ -131,7 +131,7 @@ def _is_categorical_replace(replace: dict | None) -> bool:
     if not replace:
         return False
     try:
-        from outboxml.core.enums import FeatureEngineering
+        from mldataworker.core.enums import FeatureEngineering
 
         return replace.get(FeatureEngineering.feature_type) != FeatureEngineering.numerical
     except ImportError:
@@ -370,10 +370,10 @@ _MDW_SOURCE_LOGGED = False
 
 
 def _import_mldataworker() -> type:
-    """``mldataworker.datadrift.DataDrift`` — только настоящий пакет (контур).
+    """``mldataworker.datadrift.DataDrift`` — только настоящий пакет.
 
-    Установленная локально копия называется ``outboxml`` (fork с дефектом
-    PSI), поэтому подмена ``mldataworker`` → ``outboxml`` отвергается.
+    Подмена пакета с другим ``__name__`` отвергается: алиас из старых
+    скриптов не должен незаметно менять движок.
     """
     global _MDW_SOURCE_LOGGED
     try:
@@ -827,25 +827,18 @@ def apply_train_filter(
 
 
 class _DriftConfigUnpickler(pickle.Unpickler):
-    """Unpickle ``[clf, rg]`` без catboost/xgboost/outboxml.models.
+    """Unpickle ``[clf, rg]`` без catboost/xgboost/mldataworker.models.
 
-    Веса модели не нужны — только ``model_config`` для prepare_dataset.
-    Контурные pickle ссылаются на ``mldataworker.*``; классы сопоставляются
-    с ``outboxml.*`` здесь, без глобальной подмены ``sys.modules``, —
-    ``mldataworker`` остаётся настоящим пакетом для дрифта.
+    Веса модели не нужны — только ``model_config`` для prepare_dataset;
+    классы ``mldataworker.*`` резолвятся из установленного пакета.
     """
-
-    _MODULE_ALIASES = {"mldataworker": "outboxml"}
 
     _STUB_PREFIXES = (
         "catboost",
         "xgboost",
         "lightgbm",
-        "outboxml.models",
         "mldataworker.models",
-        "outboxml.data_subsets",
         "mldataworker.data_subsets",
-        "outboxml.datasets_manager",
         "mldataworker.datasets_manager",
         "sklearn",
         "statsmodels",
@@ -870,27 +863,10 @@ class _DriftConfigUnpickler(pickle.Unpickler):
         _Stub.__qualname__ = name
         return _Stub
 
-    @classmethod
-    def _alias_module(cls, module: str) -> str:
-        for old, new in cls._MODULE_ALIASES.items():
-            if module == old or module.startswith(old + "."):
-                return new + module[len(old):]
-        return module
-
     def find_class(self, module: str, name: str):  # noqa: ANN201
         if any(module == p or module.startswith(p + ".") for p in self._STUB_PREFIXES):
             return self._stub(name)
-        aliased = self._alias_module(module)
-        try:
-            return super().find_class(aliased, name)
-        except ImportError as exc:
-            if aliased != module:
-                raise ImportError(
-                    f"unpickle {module}.{name}: для prepare_dataset нужны "
-                    "outboxml + pydantic (+ optbinning). outboxml ставится "
-                    "--no-deps — см. pipeline/requirements.txt"
-                ) from exc
-            raise
+        return super().find_class(module, name)
 
 
 def models_dir() -> Path:
@@ -912,7 +888,7 @@ def resolve_pickle_path(stem: str, *, pickle_override: str = "") -> Path:
 
 
 def _model_config_from_result(item: Any):
-    from outboxml.core.pydantic_models import ModelConfig
+    from mldataworker.core.pydantic_models import ModelConfig
 
     if isinstance(item, dict):
         return ModelConfig.model_validate(item["model_config"])
@@ -1049,7 +1025,7 @@ def _prepare_with_config(
     stage: str,
 ) -> pd.DataFrame:
     """``prepare_dataset`` с сохранёнными encoding из ``model_config`` (без fit)."""
-    from outboxml.core.data_prepare import prepare_dataset
+    from mldataworker.core.data_prepare import prepare_dataset
 
     cfg = _normalize_categorical_replace_keys(cfg)
 

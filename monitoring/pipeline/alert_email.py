@@ -6,8 +6,8 @@ Reads already-written metrics (no recalculation). Дайджест: послед
 Секреты SMTP — из Airflow Connection (EMAIL_LOGIN / EMAIL_PASSWORD).
 Получатели — дефолты в ``pipeline.config`` / ``settings`` (env перекрывает).
 
-SMTP через stdlib + pretty_html_table (без ``outboxml.core.email`` —
-на контуре outboxml ставится ``--no-deps`` и тянет polars/plots).
+SMTP через stdlib + pretty_html_table (без библиотечного ``core.email`` —
+он тянет polars/plots, а библиотека на контуре ставится ``--no-deps``).
 
   ALERT_DRY_RUN=1 — build mail + save HTML, skip SMTP
   ALERT_RESULTS_DIR — каталог для email.html
@@ -63,7 +63,7 @@ _TABLE_COLS = [
 
 @dataclass
 class _EmailEnvConfig:
-    """SMTP + получатели (как ожидал outboxml Mail)."""
+    """SMTP + получатели (как ожидал библиотечный Mail)."""
 
     email_smtp_server: str
     email_port: int
@@ -75,7 +75,7 @@ class _EmailEnvConfig:
 
 
 class _HtmlMail:
-    """Минимальный HTML-mail без outboxml (smtplib + pretty_html_table)."""
+    """Минимальный HTML-mail без библиотеки (smtplib + pretty_html_table)."""
 
     _BODY_START = (
         "<html><head><meta charset=\"utf-8\"><style>"
