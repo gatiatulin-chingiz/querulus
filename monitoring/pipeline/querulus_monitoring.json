@@ -68,7 +68,9 @@
             "stacking": {
               "mode": "normal"
             }
-          }
+          },
+          "unit": "none",
+          "decimals": 0
         },
         "overrides": []
       }
@@ -104,7 +106,9 @@
             "stacking": {
               "mode": "normal"
             }
-          }
+          },
+          "unit": "none",
+          "decimals": 0
         },
         "overrides": []
       }
@@ -164,7 +168,7 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "SELECT TOP 200 [date], model_name, model_version, track, col, [TYPE],\n  ROUND(CAST([PSI] AS FLOAT), 4) AS [PSI], ROUND(CAST([KL] AS FLOAT), 4) AS [KL],\n  ROUND(CAST([NaN_train] AS FLOAT), 4) AS [NaN_train], ROUND(CAST([NaN_test] AS FLOAT), 4) AS [NaN_test],\n  mode_train, mode_test, mean_train, mean_test,\n  dif_train AS [только в train],\n  dif_test AS [только в test]\nFROM [agrafana].[Querulus_DataDrift]\nWHERE stem IN (${model:sqlstring})\n  AND track IN (${track:sqlstring})\n  AND [PSI] > 0.3\nORDER BY [PSI] DESC",
+          "rawSql": "SELECT TOP 200 [date], model_name, model_version, track, col, [TYPE],\n  ROUND(CAST([PSI] AS FLOAT), 2) AS [PSI], ROUND(CAST([KL] AS FLOAT), 2) AS [KL],\n  ROUND(CAST([NaN_train] AS FLOAT), 2) AS [NaN_train], ROUND(CAST([NaN_test] AS FLOAT), 2) AS [NaN_test],\n  mode_train, mode_test,\n  ROUND(CAST(mean_train AS FLOAT), 2) AS mean_train, ROUND(CAST(mean_test AS FLOAT), 2) AS mean_test,\n  dif_train AS [только в train],\n  dif_test AS [только в test]\nFROM [agrafana].[Querulus_DataDrift]\nWHERE stem IN (${model:sqlstring})\n  AND track IN (${track:sqlstring})\n  AND [PSI] > 0.3\nORDER BY [PSI] DESC",
           "editorMode": "code",
           "rawQuery": true
         }
@@ -217,7 +221,8 @@
                 "value": 0.3
               }
             ]
-          }
+          },
+          "decimals": 2
         },
         "overrides": []
       }
@@ -262,7 +267,8 @@
                 "value": 0.3
               }
             ]
-          }
+          },
+          "decimals": 2
         },
         "overrides": []
       },
@@ -286,12 +292,28 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "SELECT model_name, track, model_version,\n  COUNT(*) AS [признаков],\n  ROUND(CAST(MAX([PSI]) AS FLOAT), 4) AS [макс PSI],\n  SUM(CASE WHEN [PSI] > 0.3 THEN 1 ELSE 0 END) AS [PSI>0.3]\nFROM [agrafana].[Querulus_DataDrift]\nWHERE stem IN (${model:sqlstring})\n  AND track IN (${track:sqlstring})\n  AND [date] = (SELECT MAX([date]) FROM [agrafana].[Querulus_DataDrift])\nGROUP BY model_name, track, model_version\nORDER BY model_name, track",
+          "rawSql": "SELECT model_name, track, model_version,\n  COUNT(*) AS [признаков],\n  ROUND(CAST(MAX([PSI]) AS FLOAT), 2) AS [макс PSI],\n  SUM(CASE WHEN [PSI] > 0.3 THEN 1 ELSE 0 END) AS [PSI>0.3]\nFROM [agrafana].[Querulus_DataDrift]\nWHERE stem IN (${model:sqlstring})\n  AND track IN (${track:sqlstring})\n  AND [date] = (SELECT MAX([date]) FROM [agrafana].[Querulus_DataDrift])\nGROUP BY model_name, track, model_version\nORDER BY model_name, track",
           "editorMode": "code",
           "rawQuery": true
         }
       ],
-      "description": "Фильтр: Модель, Трек."
+      "description": "Фильтр: Модель, Трек.",
+      "fieldConfig": {
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "макс PSI"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "type": "row",
@@ -328,7 +350,13 @@
           "editorMode": "code",
           "rawQuery": true
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyRUB",
+          "decimals": 2
+        }
+      }
     },
     {
       "id": 11,
@@ -353,7 +381,13 @@
           "editorMode": "code",
           "rawQuery": true
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2
+        }
+      }
     },
     {
       "id": 10,
@@ -374,11 +408,17 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  COALESCE(NULLIF(model_label, ''), stem) AS metric,\n  CAST(AVG(annual_window_yult) AS FLOAT) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nGROUP BY CAST(week_start AS DATETIME2), COALESCE(NULLIF(model_label, ''), stem)\nORDER BY 1",
+          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  COALESCE(NULLIF(model_label, ''), stem) AS metric,\n  ROUND(CAST(AVG(annual_window_yult) / 1000000.0 AS FLOAT), 2) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nGROUP BY CAST(week_start AS DATETIME2), COALESCE(NULLIF(model_label, ''), stem)\nORDER BY 1",
           "editorMode": "code",
           "rawQuery": true
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: млн ₽",
+          "decimals": 2
+        }
+      }
     },
     {
       "id": 14,
@@ -399,11 +439,17 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  COALESCE(NULLIF(model_label, ''), stem) AS metric,\n  CAST(AVG(annual_pilot_current_yult) AS FLOAT) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nGROUP BY CAST(week_start AS DATETIME2), COALESCE(NULLIF(model_label, ''), stem)\nORDER BY 1",
+          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  COALESCE(NULLIF(model_label, ''), stem) AS metric,\n  ROUND(CAST(AVG(annual_pilot_current_yult) / 1000000.0 AS FLOAT), 2) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nGROUP BY CAST(week_start AS DATETIME2), COALESCE(NULLIF(model_label, ''), stem)\nORDER BY 1",
           "editorMode": "code",
           "rawQuery": true
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: млн ₽",
+          "decimals": 2
+        }
+      }
     },
     {
       "id": 15,
@@ -424,11 +470,17 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  COALESCE(NULLIF(model_label, ''), stem) AS metric,\n  CAST(AVG(annual_pilot_full_yult) AS FLOAT) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nGROUP BY CAST(week_start AS DATETIME2), COALESCE(NULLIF(model_label, ''), stem)\nORDER BY 1",
+          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  COALESCE(NULLIF(model_label, ''), stem) AS metric,\n  ROUND(CAST(AVG(annual_pilot_full_yult) / 1000000.0 AS FLOAT), 2) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nGROUP BY CAST(week_start AS DATETIME2), COALESCE(NULLIF(model_label, ''), stem)\nORDER BY 1",
           "editorMode": "code",
           "rawQuery": true
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: млн ₽",
+          "decimals": 2
+        }
+      }
     },
     {
       "id": 16,
@@ -449,11 +501,17 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  COALESCE(NULLIF(model_label, ''), stem) AS metric,\n  CAST(AVG(annual_network_current_yult) AS FLOAT) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nGROUP BY CAST(week_start AS DATETIME2), COALESCE(NULLIF(model_label, ''), stem)\nORDER BY 1",
+          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  COALESCE(NULLIF(model_label, ''), stem) AS metric,\n  ROUND(CAST(AVG(annual_network_current_yult) / 1000000.0 AS FLOAT), 2) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nGROUP BY CAST(week_start AS DATETIME2), COALESCE(NULLIF(model_label, ''), stem)\nORDER BY 1",
           "editorMode": "code",
           "rawQuery": true
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: млн ₽",
+          "decimals": 2
+        }
+      }
     },
     {
       "id": 17,
@@ -474,11 +532,17 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  COALESCE(NULLIF(model_label, ''), stem) AS metric,\n  CAST(AVG(annual_network_full_yult) AS FLOAT) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nGROUP BY CAST(week_start AS DATETIME2), COALESCE(NULLIF(model_label, ''), stem)\nORDER BY 1",
+          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  COALESCE(NULLIF(model_label, ''), stem) AS metric,\n  ROUND(CAST(AVG(annual_network_full_yult) / 1000000.0 AS FLOAT), 2) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nGROUP BY CAST(week_start AS DATETIME2), COALESCE(NULLIF(model_label, ''), stem)\nORDER BY 1",
           "editorMode": "code",
           "rawQuery": true
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: млн ₽",
+          "decimals": 2
+        }
+      }
     },
     {
       "id": 18,
@@ -499,11 +563,17 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  COALESCE(NULLIF(model_label, ''), stem) AS metric,\n  CAST(AVG(annual_network_full_compliance_yult) AS FLOAT) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nGROUP BY CAST(week_start AS DATETIME2), COALESCE(NULLIF(model_label, ''), stem)\nORDER BY 1",
+          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  COALESCE(NULLIF(model_label, ''), stem) AS metric,\n  ROUND(CAST(AVG(annual_network_full_compliance_yult) / 1000000.0 AS FLOAT), 2) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nGROUP BY CAST(week_start AS DATETIME2), COALESCE(NULLIF(model_label, ''), stem)\nORDER BY 1",
           "editorMode": "code",
           "rawQuery": true
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: млн ₽",
+          "decimals": 2
+        }
+      }
     },
     {
       "id": 12,
@@ -523,16 +593,64 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "SELECT TOP 100 week_start AS [неделя],\n  model_label AS [модель],\n  n_incidents AS [убытков],\n  n_model AS [в model],\n  ROUND(CAST(itt AS FLOAT), 2) AS [эффект на 1 убыток],\n  ROUND(CAST(coverage AS FLOAT), 4) AS [доля в model],\n  ROUND(CAST(annual_window_yult AS FLOAT), 0) AS [эффект за период (50/50)],\n  ROUND(CAST(annual_pilot_current_yult AS FLOAT), 0) AS [год пилот 50/50],\n  ROUND(CAST(annual_pilot_full_yult AS FLOAT), 0) AS [год пилот (100%)],\n  ROUND(CAST(annual_network_current_yult AS FLOAT), 0) AS [год все филиалы (50/50)],\n  ROUND(CAST(annual_network_full_yult AS FLOAT), 0) AS [год все филиалы (100%)],\n  ROUND(CAST(annual_network_full_compliance_yult AS FLOAT), 0) AS [год без участия людей],\n  formula_version AS [версия формулы]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nORDER BY week_start DESC, stem",
+          "rawSql": "SELECT TOP 100 week_start AS [неделя],\n  model_label AS [модель],\n  n_incidents AS [убытков],\n  n_model AS [в model],\n  ROUND(CAST(itt AS FLOAT), 2) AS [эффект на 1 убыток],\n  ROUND(CAST(coverage AS FLOAT), 2) AS [доля в model],\n  ROUND(CAST(annual_window_yult / 1000000.0 AS FLOAT), 2) AS [эффект за период (50/50), млн ₽],\n  ROUND(CAST(annual_pilot_current_yult / 1000000.0 AS FLOAT), 2) AS [год пилот 50/50, млн ₽],\n  ROUND(CAST(annual_pilot_full_yult / 1000000.0 AS FLOAT), 2) AS [год пилот (100%), млн ₽],\n  ROUND(CAST(annual_network_current_yult / 1000000.0 AS FLOAT), 2) AS [год все филиалы (50/50), млн ₽],\n  ROUND(CAST(annual_network_full_yult / 1000000.0 AS FLOAT), 2) AS [год все филиалы (100%), млн ₽],\n  ROUND(CAST(annual_network_full_compliance_yult / 1000000.0 AS FLOAT), 2) AS [год без участия людей, млн ₽],\n  formula_version AS [версия формулы]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nORDER BY week_start DESC, stem",
           "editorMode": "code",
           "rawQuery": true
         }
       ],
-      "description": "Только модель в слоте main. Фильтр: Модель."
+      "description": "Только модель в слоте main. Фильтр: Модель.",
+      "fieldConfig": {
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*млн ₽.*"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "suffix: млн ₽"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "эффект на 1 убыток"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyRUB"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "доля в model"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "type": "row",
-      "title": "4. Gap долей за весь период  ·  Модель + Филиал",
+      "title": "4. Разница model и control с начала пилота  ·  фильтр: Модель + Филиал",
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -544,8 +662,8 @@
     },
     {
       "id": 24,
-      "title": "Gap за весь период (model − control), п.п.",
-      "description": "Только модель в слоте main. Фильтр: Модель + Филиал. Кумулятив с старта пилота. Плюс у соглашений = в model доля выше; минус у претензий/ФУ/суда = в model доля ниже (снижение).",
+      "title": "Разница model − control на последнем срезе, п.п.",
+      "description": "Только модель в слоте main. Фильтр: Модель + Филиал. Последний недельный срез (кумулятив с начала пилота), среднее по выбранным моделям. Плюс у соглашений = в model доля выше; минус у претензий/ФУ/суда = в model доля ниже (снижение).",
       "type": "stat",
       "gridPos": {
         "h": 6,
@@ -561,7 +679,7 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "SELECT\n  ROUND(CAST(AVG(agreement_share_lift_pp) AS FLOAT), 1) AS [Соглашения],\n  ROUND(CAST(AVG(pretension_share_lift_pp) AS FLOAT), 1) AS [Претензии],\n  ROUND(CAST(AVG(fu_share_lift_pp) AS FLOAT), 1) AS [ФУ],\n  ROUND(CAST(AVG(court_share_lift_pp) AS FLOAT), 1) AS [Суд]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND (\n    ('${filial}' = '__all__' AND filial = N'(все)')\n    OR ('${filial}' <> '__all__' AND filial = N'${filial}')\n  )",
+          "rawSql": "SELECT\n  ROUND(CAST(AVG(agreement_share_lift_pp) AS FLOAT), 2) AS [Соглашения],\n  ROUND(CAST(AVG(pretension_share_lift_pp) AS FLOAT), 2) AS [Претензии],\n  ROUND(CAST(AVG(fu_share_lift_pp) AS FLOAT), 2) AS [ФУ],\n  ROUND(CAST(AVG(court_share_lift_pp) AS FLOAT), 2) AS [Суд]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND (\n    ('${filial}' = '__all__' AND filial = N'(все)')\n    OR ('${filial}' <> '__all__' AND filial = N'${filial}')\n  )\n  AND week_start = (\n    SELECT MAX(week_start)\n    FROM [agrafana].[Querulus_FinEffect]\n    WHERE slot = N'main'\n      AND stem IN (${model:sqlstring})\n      AND (\n        ('${filial}' = '__all__' AND filial = N'(все)')\n        OR ('${filial}' <> '__all__' AND filial = N'${filial}')\n      )\n  )",
           "editorMode": "code",
           "rawQuery": true
         }
@@ -583,7 +701,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "none",
-          "decimals": 1,
+          "decimals": 2,
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -712,8 +830,8 @@
     },
     {
       "id": 26,
-      "title": "Филиалы: «без инструментов» model < control",
-      "description": "Только модель в слоте main. Фильтр: Модель (+ Филиал). Доля соглашений без инструментов среди инцидентов: в model меньше, чем в control. gap = control − model, п.п.",
+      "title": "Филиалы, где модель чаще назначает инструменты (последний срез)",
+      "description": "Только модель в слоте main. Фильтр: Модель (+ Филиал). Доля убытков без инструментов доплаты (не сработала ни рекомендация модели, ни правила) среди всех инцидентов филиала: control vs model. «Меньше без инструментов, п.п.» = control − model: положительное — в model таких убытков меньше, т.е. модель чаще назначает инструменты. Одна строка на филиал и модель — их последний недельный срез (раньше строки дублировались по всем неделям).",
       "type": "table",
       "gridPos": {
         "h": 8,
@@ -729,7 +847,7 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "SELECT\n  filial AS [filial],\n  ROUND(CAST(agr_control_pct AS FLOAT), 1) AS [agr control %],\n  ROUND(CAST(agr_model_pct AS FLOAT), 1) AS [agr model %],\n  ROUND(CAST(gap_pp AS FLOAT), 1) AS [gap п.п.]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND gap_pp IS NOT NULL\n  AND filial <> N'(все)'\n  AND (\n    '${filial}' = '__all__'\n    OR filial = N'${filial}'\n  )\nORDER BY gap_pp DESC, filial",
+          "rawSql": "WITH attn AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS model_name,\n    filial,\n    CAST(week_start AS DATE) AS week_start,\n    ROUND(CAST(agr_control_pct AS FLOAT), 2) AS control_pct,\n    ROUND(CAST(agr_model_pct AS FLOAT), 2) AS model_pct,\n    ROUND(CAST(gap_pp AS FLOAT), 2) AS gap_pp,\n    ROW_NUMBER() OVER (\n      PARTITION BY COALESCE(NULLIF(model_label, ''), stem), filial\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND gap_pp IS NOT NULL\n    AND filial <> N'(все)'\n    AND (\n      '${filial}' = '__all__'\n      OR filial = N'${filial}'\n    )\n)\nSELECT\n  filial AS [Филиал],\n  model_name AS [Модель],\n  week_start AS [Срез недели],\n  control_pct AS [Без инструментов в control, %],\n  model_pct AS [Без инструментов в model, %],\n  gap_pp AS [Меньше без инструментов, п.п.]\nFROM attn\nWHERE rn = 1\nORDER BY gap_pp DESC, model_name, filial",
           "editorMode": "code",
           "rawQuery": true
         }
