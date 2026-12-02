@@ -827,12 +827,18 @@ def apply_train_filter(
 
 
 class _DriftConfigUnpickler(pickle.Unpickler):
-    """Unpickle ``[clf, rg]`` без catboost/xgboost/mldataworker.models.
+    """Unpickle ``[clf, rg]`` без catboost/xgboost/моделей.
 
     Веса модели не нужны — только ``model_config`` для prepare_dataset;
     классы ``mldataworker.*`` резолвятся из установленного пакета.
+
+    Legacy-пикли, экспортированные сервисом на ``outboxml`` (вторая модель),
+    ссылаются на ``outboxml.*`` — тот же код под другим именем; алиас
+    маппит их на ``mldataworker.*``, чтобы outboxml не требовался в venv.
     """
 
+    _LEGACY_PACKAGE = "outboxml"
+    _PACKAGE = "mldataworker"
     _STUB_PREFIXES = (
         "catboost",
         "xgboost",
@@ -864,9 +870,19 @@ class _DriftConfigUnpickler(pickle.Unpickler):
         return _Stub
 
     def find_class(self, module: str, name: str):  # noqa: ANN201
+        module = self._legacy_module(module)
         if any(module == p or module.startswith(p + ".") for p in self._STUB_PREFIXES):
             return self._stub(name)
         return super().find_class(module, name)
+
+    def _legacy_module(self, module: str) -> str:
+        """``outboxml[.x]`` → ``mldataworker[.x]`` (пикли старого сервиса)."""
+        if module == self._LEGACY_PACKAGE:
+            return self._PACKAGE
+        prefix = self._LEGACY_PACKAGE + "."
+        if module.startswith(prefix):
+            return self._PACKAGE + module[len(self._LEGACY_PACKAGE) :]
+        return module
 
 
 def models_dir() -> Path:

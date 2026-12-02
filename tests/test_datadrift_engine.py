@@ -141,6 +141,28 @@ class DriftUnpickleStubTests(unittest.TestCase):
         self.assertEqual(stub.__name__, "SomeModel")
 
 
+class DriftUnpickleLegacyAliasTests(unittest.TestCase):
+    """Пикли сервиса на outboxml (вторая модель) без установленного outboxml."""
+
+    def setUp(self):
+        if not _ensure_mldataworker():
+            self.skipTest("mldataworker not installed")
+
+    def test_outboxml_module_mapped_to_mldataworker(self):
+        from mldataworker.core.pydantic_models import ModelConfig
+
+        up = datadrift._DriftConfigUnpickler(io.BytesIO(b""))
+        self.assertIs(
+            up.find_class("outboxml.core.pydantic_models", "ModelConfig"),
+            ModelConfig,
+        )
+
+    def test_outboxml_model_classes_are_stubbed(self):
+        up = datadrift._DriftConfigUnpickler(io.BytesIO(b""))
+        stub = up.find_class("outboxml.models", "SomeModel")
+        self.assertEqual(stub.__name__, "SomeModel")
+
+
 class SettingsEngineTests(unittest.TestCase):
     def test_default_mldataworker(self):
         env = {k: v for k, v in os.environ.items() if k != "DRIFT_ENGINE"}
