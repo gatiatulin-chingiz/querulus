@@ -2,8 +2,10 @@
 
 Источники (prod) — это НЕ Oracle SPR:
   * monitoring — OISUU ``ВитринаСутяжность`` (или файл FIN_EFFECT_MONITORING_PATH)
-  * retro      — Hive train slot=main из ``DEFAULT_DRIFT_MODELS``
-    (та же таблица, что datadrift); override: FIN_EFFECT_RETRO_PATH
+  * retro      — Hive ``models.querulus_train_dataset``, последняя партиция
+    data_date (или файл FIN_EFFECT_RETRO_PATH); override таблицы:
+    FIN_EFFECT_RETRO_HIVE. Hive-таблицы моделей (``models.querulus_ansamble_*``)
+    не подходят: в них нет суммовых/ПСР-колонок контракта ретро.
 
 Расчёт — пакет ``querulus.fin_effect`` (ITT / coverage / annual / paths).
 
@@ -37,7 +39,6 @@ if _QUERULUS_SRC.is_dir() and str(_QUERULUS_SRC) not in sys.path:
     sys.path.insert(0, str(_QUERULUS_SRC))
 
 
-from pipeline.config import DEFAULT_DRIFT_MODELS
 from pipeline.settings import Settings, load_settings
 from pipeline.db import connect_oisuu
 from pipeline.write_sql import get_engine, write_append_guarded
@@ -53,6 +54,14 @@ FILIAL_ALL = "(все)"  # агрегат «по всей сети» в wide-т�
 FIN_EFFECT_STEM = "prod"
 FIN_EFFECT_SLOT = "main"
 FIN_EFFECT_VITRINA = "[OISUU_report].[dbo].[ВитринаСутяжность]"
+FIN_EFFECT_RETRO_HIVE = "models.querulus_train_dataset"
+_RETRO_CONTRACT_COLUMNS = (
+    "FILIAL",
+    "TARGET_FREQ_AMOUNT",
+    "RECOVEREDMAINDEBT_LAST_INST_SUM",
+    "Сумма_взыскано_по_ФУ",
+    "Суммы_взыскано_по_иску",
+)
 
 PILOT_FILIALS = (
     "Владимирский",
@@ -638,23 +647,23 @@ def _read_table(path: Path) -> pd.DataFrame:
 
 
 def _main_hive_table() -> str:
-    """Hive train для slot=main — тот же, что datadrift (DEFAULT_DRIFT_MODELS)."""
+    """Ретро — train dataset с суммовыми/ПСР-колонками (не Hive-таблица модели)."""
     override = os.environ.get("FIN_EFFECT_RETRO_HIVE", "").strip()
     if override:
         return override
-    for model in DEFAULT_DRIFT_MODELS:
-        if str(model.get("slot", "")) == FIN_EFFECT_SLOT:
-            hive = str(model.get("hive", "")).strip()
-            if hive:
-                return hive
-    raise ValueError(
-        f"No hive for slot={FIN_EFFECT_SLOT!r} in DEFAULT_DRIFT_MODELS "
-        "(or set FIN_EFFECT_RETRO_HIVE / FIN_EFFECT_RETRO_PATH)."
+    return FIN_EFFECT_RETRO_HIVE
+
+
+def _retro_hive_sql(table: str) -> str:
+    """Последняя партиция train dataset: MAX(data_date)."""
+    return (
+        f"SELECT * FROM {table} "
+        f"WHERE data_date = (SELECT MAX(data_date) FROM {table})"
     )
 
 
 def _load_retro(settings: Settings) -> pd.DataFrame:
-    """Ретро: файл (override) или Hive train main как у datadrift."""
+    """Ретро: файл (override) или последняя партиция train dataset из Hive."""
     if settings.fin_effect_retro_path:
         df = _read_table(Path(settings.fin_effect_retro_path))
         logger.info(
@@ -664,11 +673,23 @@ def _load_retro(settings: Settings) -> pd.DataFrame:
         )
         return df
 
-    from pipeline.datadrift import load_reference_dataset
+    from pipeline.hadoop_extractor import HadoopExtractor
 
     hive = _main_hive_table()
-    logger.info("fin_effect retro ← Hive %s (same as datadrift train)", hive)
-    return load_reference_dataset(settings, hive_table=hive)
+    logger.info("fin_effect retro ← Hive %s (last data_date)", hive)
+    df = HadoopExtractor(
+        sql_query=_retro_hive_sql(hive),
+        to_df="querulus_fin_effect_retro.parquet",
+        app_name="querulus_fin_effect",
+    ).extract_dataset()
+    missing = [c for c in _RETRO_CONTRACT_COLUMNS if c not in df.columns]
+    if missing:
+        logger.warning(
+            "fin_effect retro: нет колонок контракта %s — недельные срезы упадут",
+            missing,
+        )
+    logger.info("fin_effect retro loaded || table=%s || shape=%s", hive, tuple(df.shape))
+    return df
 
 
 def _load_monitoring_vitrina(settings: Settings) -> pd.DataFrame:
