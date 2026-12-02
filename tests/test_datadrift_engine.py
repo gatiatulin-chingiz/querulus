@@ -1,6 +1,7 @@
 """Переключатель движка PSI/KL/JS: native (drift_metrics) vs mldataworker."""
 from __future__ import annotations
 
+import io
 import os
 import sys
 import types
@@ -32,19 +33,24 @@ def _frame(n: int = 30) -> pd.DataFrame:
 
 
 def _ensure_mldataworker() -> bool:
-    """Локально пакет называется outboxml — алиас только для тестов."""
+    """Локально пакет называется outboxml — подмена только для тестов.
+
+    Модуль-обёртка называется ``mldataworker``, иначе прод-защита импорта
+    (``_import_mldataworker``) отвергает подмену.
+    """
     try:
         datadrift._import_mldataworker()
         return True
     except RuntimeError:
         pass
     try:
-        import outboxml
         import outboxml.datadrift
         import outboxml.monitoring_result
     except ImportError:
         return False
-    sys.modules.setdefault("mldataworker", outboxml)
+    pkg = types.ModuleType("mldataworker")
+    pkg.__path__ = []  # type: ignore[attr-defined]
+    sys.modules.setdefault("mldataworker", pkg)
     sys.modules.setdefault("mldataworker.datadrift", outboxml.datadrift)
     sys.modules.setdefault("mldataworker.monitoring_result", outboxml.monitoring_result)
     return True
@@ -130,6 +136,37 @@ class MldataworkerEngineTests(unittest.TestCase):
         native_psi = float(native.loc[native["col"] == "num", "PSI"].iloc[0])
         other_psi = float(other.loc[other["col"] == "num", "PSI"].iloc[0])
         self.assertNotAlmostEqual(native_psi, other_psi, places=6)
+
+
+class MldataworkerImportGuardTests(unittest.TestCase):
+    def test_rejects_outboxml_alias(self):
+        fake_pkg = types.ModuleType("outboxml")
+        fake_drift = types.ModuleType("mldataworker.datadrift")
+        fake_drift.DataDrift = object
+        with mock.patch.dict(
+            sys.modules,
+            {"mldataworker": fake_pkg, "mldataworker.datadrift": fake_drift},
+        ):
+            with self.assertRaisesRegex(RuntimeError, "подменён"):
+                datadrift._import_mldataworker()
+
+
+class DriftUnpickleAliasTests(unittest.TestCase):
+    def test_maps_mldataworker_to_outboxml(self):
+        try:
+            from outboxml.core.pydantic_models import ModelConfig
+        except ImportError:
+            self.skipTest("outboxml not installed")
+        up = datadrift._DriftConfigUnpickler(io.BytesIO(b""))
+        self.assertIs(
+            up.find_class("mldataworker.core.pydantic_models", "ModelConfig"),
+            ModelConfig,
+        )
+
+    def test_stubs_are_not_aliased(self):
+        up = datadrift._DriftConfigUnpickler(io.BytesIO(b""))
+        stub = up.find_class("mldataworker.models", "SomeModel")
+        self.assertEqual(stub.__name__, "SomeModel")
 
 
 class SettingsEngineTests(unittest.TestCase):

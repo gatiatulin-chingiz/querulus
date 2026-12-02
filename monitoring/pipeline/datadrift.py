@@ -367,13 +367,24 @@ def _drift_metrics(
 
 
 def _import_mldataworker() -> type:
-    """``mldataworker.datadrift.DataDrift`` (контур)."""
+    """``mldataworker.datadrift.DataDrift`` — только настоящий пакет (контур).
+
+    Установленная локально копия называется ``outboxml`` (fork с дефектом
+    PSI), поэтому подмена ``mldataworker`` → ``outboxml`` отвергается.
+    """
     try:
+        import mldataworker
         from mldataworker.datadrift import DataDrift
     except ImportError as exc:
         raise RuntimeError(
             "DRIFT_ENGINE=mldataworker, но пакет mldataworker не установлен"
         ) from exc
+    name = str(getattr(mldataworker, "__name__", ""))
+    if name != "mldataworker":
+        raise RuntimeError(
+            f"mldataworker подменён пакетом {name!r}: для дрифта нужен "
+            "настоящий mldataworker"
+        )
     return DataDrift
 
 
@@ -796,39 +807,16 @@ def apply_train_filter(
     return out
 
 
-def _ensure_mldataworker_alias() -> None:
-    """Prod pickle часто сериализован как mldataworker.*; пакет — outboxml.
-
-    ``outboxml.models`` намеренно не импортируем (patsy/catboost/…) —
-    для drift нужен только ``model_config``, см. ``_DriftConfigUnpickler``.
-    """
-    try:
-        import outboxml
-        import outboxml.core
-        import outboxml.core.pydantic_models
-    except ImportError as exc:
-        raise ImportError(
-            "для prepare_dataset нужны outboxml + pydantic (+ optbinning). "
-            "outboxml ставится --no-deps — см. pipeline/requirements.txt"
-        ) from exc
-    sys.modules.setdefault("mldataworker", outboxml)
-    sys.modules.setdefault("mldataworker.core", outboxml.core)
-    sys.modules.setdefault(
-        "mldataworker.core.pydantic_models", outboxml.core.pydantic_models
-    )
-    try:
-        import outboxml.core.utils as _utils
-
-        sys.modules.setdefault("mldataworker.core.utils", _utils)
-    except ImportError:
-        pass
-
-
 class _DriftConfigUnpickler(pickle.Unpickler):
     """Unpickle ``[clf, rg]`` без catboost/xgboost/outboxml.models.
 
     Веса модели не нужны — только ``model_config`` для prepare_dataset.
+    Контурные pickle ссылаются на ``mldataworker.*``; классы сопоставляются
+    с ``outboxml.*`` здесь, без глобальной подмены ``sys.modules``, —
+    ``mldataworker`` остаётся настоящим пакетом для дрифта.
     """
+
+    _MODULE_ALIASES = {"mldataworker": "outboxml"}
 
     _STUB_PREFIXES = (
         "catboost",
@@ -863,10 +851,27 @@ class _DriftConfigUnpickler(pickle.Unpickler):
         _Stub.__qualname__ = name
         return _Stub
 
+    @classmethod
+    def _alias_module(cls, module: str) -> str:
+        for old, new in cls._MODULE_ALIASES.items():
+            if module == old or module.startswith(old + "."):
+                return new + module[len(old):]
+        return module
+
     def find_class(self, module: str, name: str):  # noqa: ANN201
         if any(module == p or module.startswith(p + ".") for p in self._STUB_PREFIXES):
             return self._stub(name)
-        return super().find_class(module, name)
+        aliased = self._alias_module(module)
+        try:
+            return super().find_class(aliased, name)
+        except ImportError as exc:
+            if aliased != module:
+                raise ImportError(
+                    f"unpickle {module}.{name}: для prepare_dataset нужны "
+                    "outboxml + pydantic (+ optbinning). outboxml ставится "
+                    "--no-deps — см. pipeline/requirements.txt"
+                ) from exc
+            raise
 
 
 def models_dir() -> Path:
@@ -960,7 +965,6 @@ def _filter_target_range(
 
 def load_model_pair(stem: str, *, pickle_override: str = "") -> tuple[Any, Any]:
     """Загрузить ``[clf, rg]`` из pickle сервиса (только config, без ML-весов)."""
-    _ensure_mldataworker_alias()
     path = resolve_pickle_path(stem, pickle_override=pickle_override)
     if not path.is_file():
         raise FileNotFoundError(
