@@ -1,4 +1,4 @@
-"""Дневная история дрифта: срезы логов по дате time_stamp."""
+"""Дневная история дрифта: скользящие окна логов по ``time_stamp``."""
 from __future__ import annotations
 
 import sys
@@ -18,7 +18,7 @@ if "pyodbc" not in sys.modules:
     sys.modules["pyodbc"] = types.ModuleType("pyodbc")
 
 import pipeline.datadrift as datadrift  # noqa: E402
-from pipeline.datadrift import _daily_slices, _key_date, _log_dates  # noqa: E402
+from pipeline.datadrift import _key_date, _log_dates, _window_slices  # noqa: E402
 
 
 def _raw(rows: list[tuple[int, object]]) -> pd.DataFrame:
@@ -82,7 +82,7 @@ class ExistingKeysTests(unittest.TestCase):
         )
 
 
-class DailySlicesTests(unittest.TestCase):
+class WindowSlicesTests(unittest.TestCase):
     def setUp(self):
         self.raw = _raw(
             [
@@ -96,8 +96,8 @@ class DailySlicesTests(unittest.TestCase):
         self.dates = _log_dates(self.raw)
         self.today = date(2026, 4, 12)
 
-    def test_returns_days_without_today_sorted(self):
-        slices = _daily_slices(
+    def test_points_skip_today_and_use_rolling_window(self):
+        slices = _window_slices(
             self.raw,
             self.dates,
             existing=set(),
@@ -105,15 +105,42 @@ class DailySlicesTests(unittest.TestCase):
             model_names=("m_clf", "m_rg"),
             today=self.today,
         )
-        self.assertEqual([d for d, _ in slices], [date(2026, 4, 9), date(2026, 4, 10), date(2026, 4, 11)])
-        self.assertEqual(len(slices[1][1]), 2)
+        self.assertEqual(
+            [d for d, _ in slices],
+            [date(2026, 4, 9), date(2026, 4, 10), date(2026, 4, 11)],
+        )
+        # окно копит предыдущие дни: 1, 1+2, 1+2+1
+        self.assertEqual([len(df) for _, df in slices], [1, 3, 4])
+
+    def test_window_covers_previous_13_days_only(self):
+        raw = _raw(
+            [
+                (1, "2026-03-05 10:00"),  # 15 дней до 03-20 → вне окна
+                (2, "2026-03-06 10:00"),  # 14 дней до 03-20 → вне окна
+                (3, "2026-03-07 10:00"),  # 13 дней до 03-20 → в окне
+                (4, "2026-03-20 10:00"),
+            ]
+        )
+        dates = _log_dates(raw)
+        slices = dict(
+            _window_slices(
+                raw,
+                dates,
+                existing=set(),
+                track="input",
+                model_names=("m",),
+                today=date(2026, 3, 21),
+            )
+        )
+        self.assertEqual(len(slices[date(2026, 3, 20)]), 2)  # 03-07 и 03-20
+        self.assertEqual(len(slices[date(2026, 3, 7)]), 3)  # 03-05..03-07
 
     def test_fully_covered_day_skipped(self):
         existing = {
             ("2026-04-09", "m_clf", "input"),
             ("2026-04-09", "m_rg", "input"),
         }
-        slices = _daily_slices(
+        slices = _window_slices(
             self.raw,
             self.dates,
             existing=existing,
@@ -125,7 +152,7 @@ class DailySlicesTests(unittest.TestCase):
 
     def test_partially_covered_day_included(self):
         existing = {("2026-04-09", "m_clf", "input")}
-        slices = _daily_slices(
+        slices = _window_slices(
             self.raw,
             self.dates,
             existing=existing,
@@ -140,7 +167,7 @@ class DailySlicesTests(unittest.TestCase):
             ("2026-04-09", "m_clf", "model_output"),
             ("2026-04-09", "m_rg", "model_output"),
         }
-        slices = _daily_slices(
+        slices = _window_slices(
             self.raw,
             self.dates,
             existing=existing,
@@ -152,7 +179,7 @@ class DailySlicesTests(unittest.TestCase):
 
     def test_no_dates_gives_empty(self):
         self.assertEqual(
-            _daily_slices(
+            _window_slices(
                 self.raw,
                 pd.Series([], dtype="object"),
                 existing=set(),

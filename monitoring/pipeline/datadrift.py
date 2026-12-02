@@ -13,11 +13,11 @@
   * PSI/KL/JS — собственный ``pipeline.drift_metrics`` на закодированных
     значениях (prepare_dataset / df.output); ``outboxml.datadrift`` не
     используется: его ``compute_probs`` кладёт среднее вместо доли NaN;
-  * история — весь период логов режется по дням ``time_stamp``: PSI дня
-    считается на prod-строках этого дня (``date`` = дата лога), поэтому в
-    Grafana видно, как дрифт менялся. Сегодняшний (неполный) день и дни,
-    уже лежащие в таблице по всем моделям, пропускаются; guard
-    (date/model_name/track) не даёт дублей;
+  * история — скользящие окна ``_DRIFT_WINDOW_DAYS`` дней по ``time_stamp``:
+    PSI точки на дату D — на prod-строках ``D-13 … D`` (``date`` = последний
+    день окна), поэтому в Grafana видно, как дрифт менялся. Сегодняшний
+    (неполный) день и дни, уже лежащие в таблице по всем моделям,
+    пропускаются; guard (date/model_name/track) не даёт дублей;
   * ``dif_*`` / ``mode_*`` — после decode code→label по ``replace``
     из pickle (человекочитаемо; cats: strip+casefold);
   * фичи — из pickle ``model_config`` (или override ``config.features``),
@@ -39,7 +39,7 @@ import logging
 import os
 import pickle
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -77,6 +77,9 @@ _GIBDD_COL = "EVENT_CREATED_BY_GIBDD_FLAG"
 _GIBDD_EXCLUDE = ("Да",)
 # Колонка филиала тоже общая для всех маршрутов: в config только список.
 _FILIAL_COL = "FILIAL"
+
+# Скользящее окно точки дрифта, дней; дата точки = последний день окна.
+_DRIFT_WINDOW_DAYS = 14
 
 # Маршруты spr_uu_json_log → отдельный track в Querulus_DataDrift:
 #   input — сырой JSON запроса ОИСУУ → prepare_dataset (clf/rg), как train;
@@ -1166,7 +1169,7 @@ def _existing_drift_keys(engine: Engine, settings: Settings) -> set[tuple[str, s
     }
 
 
-def _daily_slices(
+def _window_slices(
     raw: pd.DataFrame,
     dates: pd.Series,
     *,
@@ -1174,26 +1177,33 @@ def _daily_slices(
     track: str,
     model_names: Iterable[str],
     today: date,
+    window_days: int = _DRIFT_WINDOW_DAYS,
 ) -> list[tuple[date, pd.DataFrame]]:
-    """Срезы логов по дате ``time_stamp``: одна точка дрифта на день.
+    """Скользящее окно ``window_days`` дней: точка дрифта на последний день.
 
-    Пропускаем сегодня (день неполный — иначе guard зафиксирует его
-    недосчитанным) и дни, где уже есть строки всех моделей: guard их
-    всё равно не перезапишет.
+    Точка ``D`` считается на логах ``D-(window-1) … D`` включительно; в
+    начале истории окно усечено до первого дня логов. Кандидаты — дни, в
+    которые есть логи. Пропускаем сегодня (день неполный — иначе guard
+    зафиксирует его недосчитанным) и дни, где уже есть строки всех
+    моделей: guard их всё равно не перезапишет.
     """
     if dates.empty:
         return []
     names = [str(m) for m in model_names if m]
+    dated = dates.dropna()
+    if dated.empty:
+        return []
+    span = timedelta(days=max(int(window_days), 1) - 1)
     slices: list[tuple[date, pd.DataFrame]] = []
-    for run_date, idx in dates.dropna().groupby(dates.dropna()).groups.items():
+    for run_date in sorted(dated.unique()):
         if run_date >= today:
             continue
         if names and all(
             (run_date.isoformat(), name, track) in existing for name in names
         ):
             continue
-        slices.append((run_date, raw.loc[idx]))
-    slices.sort(key=lambda item: item[0])
+        mask = (dated >= run_date - span) & (dated <= run_date)
+        slices.append((run_date, raw.loc[dated.index[mask]]))
     return slices
 
 
@@ -1791,8 +1801,9 @@ def main() -> int:
       * как развернуть JSON (``kind``: input | model);
       * ``track`` — значение в таблице (маршрут).
 
-    История: логи маршрута режутся по дням ``time_stamp``, PSI дня — на
-    prod-строках этого дня; сегодняшний день и уже записанные дни
+    История: логи маршрута режутся на скользящие окна
+    ``_DRIFT_WINDOW_DAYS`` дней по ``time_stamp``; PSI точки на дату D — на
+    prod-строках ``D-13 … D``; сегодняшний день и уже записанные дни
     пропускаются (guard: date/model_name/track).
 
     Фильтры prod-строк (`apply_prod_filter`) — в этом модуле.
@@ -1833,12 +1844,12 @@ def main() -> int:
         dates = _log_dates(raw)
         if dates.empty:
             logger.warning(
-                "skip route || track=%s — no time_stamp for daily history", track
+                "skip route || track=%s — no time_stamp for drift history", track
             )
             continue
         for state in states:
             slot, stem = state["slot"], state["stem"]
-            day_slices = _daily_slices(
+            window_slices = _window_slices(
                 raw,
                 dates,
                 existing=existing,
@@ -1846,7 +1857,7 @@ def main() -> int:
                 model_names=(state["clf_name"], state["rg_name"]),
                 today=today,
             )
-            if not day_slices:
+            if not window_slices:
                 logger.info(
                     "datadrift history || track=%s || stem=%s || no new days",
                     track,
@@ -1854,14 +1865,16 @@ def main() -> int:
                 )
                 continue
             logger.info(
-                "datadrift history || track=%s || stem=%s || days=%s || %s → %s",
+                "datadrift history || track=%s || stem=%s || window=%sd "
+                "|| points=%s || %s → %s",
                 track,
                 stem,
-                len(day_slices),
-                day_slices[0][0],
-                day_slices[-1][0],
+                _DRIFT_WINDOW_DAYS,
+                len(window_slices),
+                window_slices[0][0],
+                window_slices[-1][0],
             )
-            for run_date, day_raw in day_slices:
+            for run_date, day_raw in window_slices:
                 if kind == "input":
                     prod_raw = _prod_features_for_input(
                         day_raw,
