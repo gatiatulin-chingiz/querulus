@@ -377,7 +377,8 @@ def _import_mldataworker() -> type:
         from mldataworker.datadrift import DataDrift
     except ImportError as exc:
         raise RuntimeError(
-            "DRIFT_ENGINE=mldataworker, но пакет mldataworker не установлен"
+            "DRIFT_ENGINE=mldataworker, но пакет mldataworker не установлен "
+            "(ставить --no-deps из VSK PyPI, см. make venv)"
         ) from exc
     name = str(getattr(mldataworker, "__name__", ""))
     if name != "mldataworker":

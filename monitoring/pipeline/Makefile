@@ -36,6 +36,9 @@ venv:
 	./venv/bin/pip3 install $(PIP_EXTRA) -r requirements.txt
 	# 4) outboxml без transitive CUDA/torch (nvidia-nccl ~GB, timeout на контуре)
 	./venv/bin/pip3 install $(PIP_EXTRA) --no-deps "outboxml>=0.10.1"
+	# 5) mldataworker — прежнее имя библиотеки; нужен только дрифту
+	#    (DRIFT_ENGINE=mldataworker). prepare/unpickle остаются на outboxml.
+	./venv/bin/pip3 install $(PIP_EXTRA) --no-deps "mldataworker"
 
 # Заглушка под BUU-контракт (у нас данные не из git-fetch)
 fetch:
