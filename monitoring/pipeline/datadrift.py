@@ -13,6 +13,11 @@
   * PSI/KL/JS — собственный ``pipeline.drift_metrics`` на закодированных
     значениях (prepare_dataset / df.output); ``outboxml.datadrift`` не
     используется: его ``compute_probs`` кладёт среднее вместо доли NaN;
+  * история — весь период логов режется по дням ``time_stamp``: PSI дня
+    считается на prod-строках этого дня (``date`` = дата лога), поэтому в
+    Grafana видно, как дрифт менялся. Сегодняшний (неполный) день и дни,
+    уже лежащие в таблице по всем моделям, пропускаются; guard
+    (date/model_name/track) не даёт дублей;
   * ``dif_*`` / ``mode_*`` — после decode code→label по ``replace``
     из pickle (человекочитаемо; cats: strip+casefold);
   * фичи — из pickle ``model_config`` (или override ``config.features``),
@@ -40,6 +45,8 @@ from typing import Any, Iterable
 
 import numpy as np
 import pandas as pd
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
 
 _PIPELINE_ROOT = Path(__file__).resolve().parent
 if str(_PIPELINE_ROOT) not in sys.path:
@@ -1127,6 +1134,69 @@ def load_reference_dataset(settings: Settings, *, hive_table: str) -> pd.DataFra
     return df
 
 
+def _log_dates(raw: pd.DataFrame) -> pd.Series:
+    """Дата лога из ``time_stamp`` (Oracle отдаёт колонки в lower); NaT → None."""
+    if raw.empty or "time_stamp" not in raw.columns:
+        return pd.Series(dtype="object")
+    return pd.to_datetime(raw["time_stamp"], errors="coerce").dt.date
+
+
+def _key_date(value: Any) -> str:
+    """Дата ключа guard в одном формате: DB может отдать date или datetime."""
+    try:
+        return pd.Timestamp(value).date().isoformat()
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _existing_drift_keys(engine: Engine, settings: Settings) -> set[tuple[str, str, str]]:
+    """Ключи (date, model_name, track) уже записанных строк Querulus_DataDrift."""
+    sql = text(
+        f"SELECT [date], [model_name], [track] "
+        f"FROM [{settings.schema}].[{settings.table_drift}]"
+    )
+    try:
+        df = pd.read_sql(sql, con=engine)
+    except Exception as exc:  # noqa: BLE001 — таблицу создаёт ensure_monitoring_tables
+        logger.warning("datadrift: существующие ключи недоступны (%s)", exc)
+        return set()
+    return {
+        (_key_date(row["date"]), str(row["model_name"]), str(row["track"]))
+        for _, row in df.iterrows()
+    }
+
+
+def _daily_slices(
+    raw: pd.DataFrame,
+    dates: pd.Series,
+    *,
+    existing: set[tuple[str, str, str]],
+    track: str,
+    model_names: Iterable[str],
+    today: date,
+) -> list[tuple[date, pd.DataFrame]]:
+    """Срезы логов по дате ``time_stamp``: одна точка дрифта на день.
+
+    Пропускаем сегодня (день неполный — иначе guard зафиксирует его
+    недосчитанным) и дни, где уже есть строки всех моделей: guard их
+    всё равно не перезапишет.
+    """
+    if dates.empty:
+        return []
+    names = [str(m) for m in model_names if m]
+    slices: list[tuple[date, pd.DataFrame]] = []
+    for run_date, idx in dates.dropna().groupby(dates.dropna()).groups.items():
+        if run_date >= today:
+            continue
+        if names and all(
+            (run_date.isoformat(), name, track) in existing for name in names
+        ):
+            continue
+        slices.append((run_date, raw.loc[idx]))
+    slices.sort(key=lambda item: item[0])
+    return slices
+
+
 def _fetch_route_logs(settings: Settings, route: dict) -> pd.DataFrame:
     """Логи spr_uu_json_log одного маршрута (вся история по маршруту)."""
     track = str(route.get("track") or route.get("kind") or "")
@@ -1582,9 +1652,11 @@ def _drift_parts_for_route(
     *,
     track: str,
     restrict_to: Iterable[str] | None = None,
+    run_date: date | None = None,
 ) -> list[pd.DataFrame]:
     """PSI/KL/JS для одной модели на одной prod-плоскости (clf + rg части).
 
+    ``run_date`` — день среза логов (``date`` в таблице); None — сегодня.
     ``restrict_to`` — колонки, реально пришедшие в запросе (input-трек):
     FE-фичи считает сервис, в ОИСУУ→SPR их нет, drift по NaN-заглушкам
     бессмыслен.
@@ -1654,6 +1726,7 @@ def _drift_parts_for_route(
                 missing_features=clf_missing,
                 train_labels=state["train_clf_labels"],
                 prod_labels=prod_labels_clf,
+                run_date=run_date,
                 **common,
             )
         )
@@ -1665,6 +1738,7 @@ def _drift_parts_for_route(
                 (),
                 model_name=state["clf_name"],
                 missing_features=clf_missing,
+                run_date=run_date,
                 **common,
             )
         )
@@ -1678,6 +1752,7 @@ def _drift_parts_for_route(
                 missing_features=rg_missing,
                 train_labels=state["train_rg_labels"],
                 prod_labels=prod_labels_rg,
+                run_date=run_date,
                 **common,
             )
         )
@@ -1689,6 +1764,7 @@ def _drift_parts_for_route(
                 (),
                 model_name=state["rg_name"],
                 missing_features=rg_missing,
+                run_date=run_date,
                 **common,
             )
         )
@@ -1715,6 +1791,10 @@ def main() -> int:
       * как развернуть JSON (``kind``: input | model);
       * ``track`` — значение в таблице (маршрут).
 
+    История: логи маршрута режутся по дням ``time_stamp``, PSI дня — на
+    prod-строках этого дня; сегодняшний день и уже записанные дни
+    пропускаются (guard: date/model_name/track).
+
     Фильтры prod-строк (`apply_prod_filter`) — в этом модуле.
     """
     settings = load_settings()
@@ -1740,6 +1820,9 @@ def main() -> int:
         return 0
 
     parts: list[pd.DataFrame] = []
+    engine = get_engine(settings.grafana_sqlalchemy_url)
+    existing = _existing_drift_keys(engine, settings)
+    today = datetime.now().date()
     for route in routes:
         track = str(route.get("track") or route.get("kind") or "")
         kind = str(route.get("kind") or "model").strip().lower()
@@ -1747,72 +1830,103 @@ def main() -> int:
         if raw.empty:
             logger.warning("skip route || track=%s — no Oracle logs", track)
             continue
+        dates = _log_dates(raw)
+        if dates.empty:
+            logger.warning(
+                "skip route || track=%s — no time_stamp for daily history", track
+            )
+            continue
         for state in states:
             slot, stem = state["slot"], state["stem"]
-            if kind == "input":
-                prod_raw = _prod_features_for_input(
-                    raw,
-                    stem=stem,
-                    track=track,
-                )
-                if prod_raw.empty:
-                    logger.warning(
-                        "skip model on route || slot=%s stem=%s track=%s — "
-                        "no prod input rows",
-                        slot,
-                        stem,
-                        track,
-                    )
-                    continue
-                prod_clf, prod_rg = prepare_prod_like_service(
-                    prod_raw,
-                    stem=stem,
-                    clf=state["clf"],
-                    rg=state["rg"],
-                    track=track,
-                )
-                route_kwargs = {"restrict_to": set(prod_raw.columns)}
-            else:
-                prod = _prod_features_for_model(
-                    raw,
-                    slot=slot,
-                    stem=stem,
-                    track=track,
-                    label_maps=state["label_maps"],
-                )
-                if prod.empty:
-                    logger.warning(
-                        "skip model on route || slot=%s stem=%s track=%s — "
-                        "no prod output rows",
-                        slot,
-                        stem,
-                        track,
-                    )
-                    continue
-                prod_clf = prod
-                prod_rg = _prod_rg_plane(
-                    prod,
-                    state["train_rg"],
-                    stem=stem,
-                    track=track,
-                )
-                route_kwargs = {}
-            parts.extend(
-                _drift_parts_for_route(
-                    state,
-                    prod_clf,
-                    prod_rg,
-                    track=track,
-                    **route_kwargs,
-                )
+            day_slices = _daily_slices(
+                raw,
+                dates,
+                existing=existing,
+                track=track,
+                model_names=(state["clf_name"], state["rg_name"]),
+                today=today,
             )
+            if not day_slices:
+                logger.info(
+                    "datadrift history || track=%s || stem=%s || no new days",
+                    track,
+                    stem,
+                )
+                continue
+            logger.info(
+                "datadrift history || track=%s || stem=%s || days=%s || %s → %s",
+                track,
+                stem,
+                len(day_slices),
+                day_slices[0][0],
+                day_slices[-1][0],
+            )
+            for run_date, day_raw in day_slices:
+                if kind == "input":
+                    prod_raw = _prod_features_for_input(
+                        day_raw,
+                        stem=stem,
+                        track=track,
+                    )
+                    if prod_raw.empty:
+                        logger.warning(
+                            "skip model on route || slot=%s stem=%s track=%s "
+                            "date=%s — no prod input rows",
+                            slot,
+                            stem,
+                            track,
+                            run_date,
+                        )
+                        continue
+                    prod_clf, prod_rg = prepare_prod_like_service(
+                        prod_raw,
+                        stem=stem,
+                        clf=state["clf"],
+                        rg=state["rg"],
+                        track=track,
+                    )
+                    route_kwargs = {"restrict_to": set(prod_raw.columns)}
+                else:
+                    prod = _prod_features_for_model(
+                        day_raw,
+                        slot=slot,
+                        stem=stem,
+                        track=track,
+                        label_maps=state["label_maps"],
+                    )
+                    if prod.empty:
+                        logger.warning(
+                            "skip model on route || slot=%s stem=%s track=%s "
+                            "date=%s — no prod output rows",
+                            slot,
+                            stem,
+                            track,
+                            run_date,
+                        )
+                        continue
+                    prod_clf = prod
+                    prod_rg = _prod_rg_plane(
+                        prod,
+                        state["train_rg"],
+                        stem=stem,
+                        track=track,
+                    )
+                    route_kwargs = {}
+                parts.extend(
+                    _drift_parts_for_route(
+                        state,
+                        prod_clf,
+                        prod_rg,
+                        track=track,
+                        run_date=run_date,
+                        **route_kwargs,
+                    )
+                )
 
     if not parts:
         logger.warning("Empty datadrift report")
         return 0
     report = pd.concat(parts, ignore_index=True)
-
-    engine = get_engine(settings.grafana_sqlalchemy_url)
     n = write_append_guarded(
         report,
         engine=engine,

@@ -1,0 +1,168 @@
+"""Дневная история дрифта: срезы логов по дате time_stamp."""
+from __future__ import annotations
+
+import sys
+import types
+import unittest
+from datetime import date, datetime
+from pathlib import Path
+from unittest import mock
+
+import pandas as pd
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+MONITORING_ROOT = PROJECT_ROOT / "monitoring"
+if str(MONITORING_ROOT) not in sys.path:
+    sys.path.insert(0, str(MONITORING_ROOT))
+if "pyodbc" not in sys.modules:
+    sys.modules["pyodbc"] = types.ModuleType("pyodbc")
+
+import pipeline.datadrift as datadrift  # noqa: E402
+from pipeline.datadrift import _daily_slices, _key_date, _log_dates  # noqa: E402
+
+
+def _raw(rows: list[tuple[int, object]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "process_id": [pid for pid, _ in rows],
+            "time_stamp": [ts for _, ts in rows],
+        }
+    )
+
+
+class LogDatesTests(unittest.TestCase):
+    def test_parses_strings_and_datetimes(self):
+        raw = _raw(
+            [
+                (1, "2026-04-09 10:00:00"),
+                (2, datetime(2026, 4, 10, 23, 59)),
+                (3, None),
+            ]
+        )
+        dates = _log_dates(raw)
+        self.assertEqual(dates.iloc[0], date(2026, 4, 9))
+        self.assertEqual(dates.iloc[1], date(2026, 4, 10))
+        self.assertTrue(pd.isna(dates.iloc[2]))
+
+    def test_missing_column_gives_empty(self):
+        raw = pd.DataFrame({"process_id": [1, 2]})
+        self.assertTrue(_log_dates(raw).empty)
+
+    def test_key_date_normalizes_db_types(self):
+        self.assertEqual(_key_date(date(2026, 4, 9)), "2026-04-09")
+        self.assertEqual(_key_date(datetime(2026, 4, 9, 15, 30)), "2026-04-09")
+        self.assertEqual(_key_date("2026-04-09"), "2026-04-09")
+
+
+class ExistingKeysTests(unittest.TestCase):
+    def test_missing_table_gives_empty(self):
+        with mock.patch.object(
+            datadrift.pd, "read_sql", side_effect=RuntimeError("no table")
+        ):
+            keys = datadrift._existing_drift_keys(
+                object(), mock.Mock(schema="agrafana", table_drift="t")
+            )
+        self.assertEqual(keys, set())
+
+    def test_normalizes_db_dates(self):
+        frame = pd.DataFrame(
+            {
+                "date": [date(2026, 4, 9), datetime(2026, 4, 10, 0, 0)],
+                "model_name": ["m_clf", "m_rg"],
+                "track": ["input", "input"],
+            }
+        )
+        with mock.patch.object(datadrift.pd, "read_sql", return_value=frame):
+            keys = datadrift._existing_drift_keys(
+                object(), mock.Mock(schema="agrafana", table_drift="t")
+            )
+        self.assertEqual(
+            keys,
+            {("2026-04-09", "m_clf", "input"), ("2026-04-10", "m_rg", "input")},
+        )
+
+
+class DailySlicesTests(unittest.TestCase):
+    def setUp(self):
+        self.raw = _raw(
+            [
+                (1, "2026-04-09 10:00"),
+                (2, "2026-04-10 10:00"),
+                (3, "2026-04-10 18:00"),
+                (4, "2026-04-11 10:00"),
+                (5, "2026-04-12 10:00"),
+            ]
+        )
+        self.dates = _log_dates(self.raw)
+        self.today = date(2026, 4, 12)
+
+    def test_returns_days_without_today_sorted(self):
+        slices = _daily_slices(
+            self.raw,
+            self.dates,
+            existing=set(),
+            track="input",
+            model_names=("m_clf", "m_rg"),
+            today=self.today,
+        )
+        self.assertEqual([d for d, _ in slices], [date(2026, 4, 9), date(2026, 4, 10), date(2026, 4, 11)])
+        self.assertEqual(len(slices[1][1]), 2)
+
+    def test_fully_covered_day_skipped(self):
+        existing = {
+            ("2026-04-09", "m_clf", "input"),
+            ("2026-04-09", "m_rg", "input"),
+        }
+        slices = _daily_slices(
+            self.raw,
+            self.dates,
+            existing=existing,
+            track="input",
+            model_names=("m_clf", "m_rg"),
+            today=self.today,
+        )
+        self.assertNotIn(date(2026, 4, 9), [d for d, _ in slices])
+
+    def test_partially_covered_day_included(self):
+        existing = {("2026-04-09", "m_clf", "input")}
+        slices = _daily_slices(
+            self.raw,
+            self.dates,
+            existing=existing,
+            track="input",
+            model_names=("m_clf", "m_rg"),
+            today=self.today,
+        )
+        self.assertIn(date(2026, 4, 9), [d for d, _ in slices])
+
+    def test_other_track_does_not_cover(self):
+        existing = {
+            ("2026-04-09", "m_clf", "model_output"),
+            ("2026-04-09", "m_rg", "model_output"),
+        }
+        slices = _daily_slices(
+            self.raw,
+            self.dates,
+            existing=existing,
+            track="input",
+            model_names=("m_clf", "m_rg"),
+            today=self.today,
+        )
+        self.assertIn(date(2026, 4, 9), [d for d, _ in slices])
+
+    def test_no_dates_gives_empty(self):
+        self.assertEqual(
+            _daily_slices(
+                self.raw,
+                pd.Series([], dtype="object"),
+                existing=set(),
+                track="input",
+                model_names=("m",),
+                today=self.today,
+            ),
+            [],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
