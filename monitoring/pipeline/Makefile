@@ -47,7 +47,7 @@ fetch:
 # Быстрая проверка синтаксиса без хождения в БД
 test:
 	@echo "Running syntax checks..."
-	./venv/bin/python3 -m py_compile _bootstrap_path.py config.py settings.py db.py hadoop_extractor.py write_sql.py ensure_tables.py errors.py datadrift.py fin_effect.py alert_email.py
+	./venv/bin/python3 -m py_compile _bootstrap_path.py config.py settings.py db.py hadoop_extractor.py write_sql.py ensure_tables.py errors.py datadrift.py fin_effect.py alert_email.py check_mldataworker_parity.py
 	@echo "Syntax checks passed."
 
 # Создать Querulus_* таблицы на Motor (IF NOT EXISTS; БД/schema не трогаем)
@@ -66,6 +66,13 @@ errors:
 datadrift:
 	@echo "=== datadrift ==="
 	./venv/bin/python3 datadrift.py
+
+# Разовая диагностика: prepare_dataset настоящим mldataworker vs outboxml
+# на одном маршруте (pickle + Hive). В БД не пишет; exit 2 = есть расхождения.
+# Аргументы: PARITY_ARGS="--slot main --limit 20000" make parity
+parity:
+	@echo "=== parity (prepare_dataset: mldataworker vs outboxml) ==="
+	./venv/bin/python3 check_mldataworker_parity.py $(PARITY_ARGS)
 
 # Фин.эффект: OISUU-витрина + Hive train (main) как retro -> Motor
 fin_effect:

@@ -366,19 +366,30 @@ def _drift_metrics(
     )
 
 
+_MDW_SOURCE_LOGGED = False
+
+
 def _import_mldataworker() -> type:
     """``mldataworker.datadrift.DataDrift`` — только настоящий пакет (контур).
 
     Установленная локально копия называется ``outboxml`` (fork с дефектом
     PSI), поэтому подмена ``mldataworker`` → ``outboxml`` отвергается.
     """
+    global _MDW_SOURCE_LOGGED
     try:
         import mldataworker
-        from mldataworker.datadrift import DataDrift
     except ImportError as exc:
         raise RuntimeError(
             "DRIFT_ENGINE=mldataworker, но пакет mldataworker не установлен "
             "(ставить --no-deps из VSK PyPI, см. make venv)"
+        ) from exc
+    try:
+        from mldataworker.datadrift import DataDrift
+    except ImportError as exc:
+        raise RuntimeError(
+            "mldataworker установлен, но mldataworker.datadrift не "
+            "импортируется — не хватает его зависимостей (tqdm и т.п., "
+            "см. pipeline/requirements.txt)"
         ) from exc
     name = str(getattr(mldataworker, "__name__", ""))
     if name != "mldataworker":
@@ -386,6 +397,13 @@ def _import_mldataworker() -> type:
             f"mldataworker подменён пакетом {name!r}: для дрифта нужен "
             "настоящий mldataworker"
         )
+    if not _MDW_SOURCE_LOGGED:
+        logger.info(
+            "mldataworker.DataDrift || version=%s || file=%s",
+            getattr(mldataworker, "__version__", "?"),
+            getattr(sys.modules.get("mldataworker.datadrift"), "__file__", "?"),
+        )
+        _MDW_SOURCE_LOGGED = True
     return DataDrift
 
 
