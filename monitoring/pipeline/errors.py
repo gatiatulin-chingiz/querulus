@@ -1,10 +1,13 @@
 """Ошибки модели: OISUU MatemModelsLogs → Motor.agrafana.Querulus_errors.
 
 Поток:
-  1) SELECT из oisuu81_t_MatemModelsLogs (РезультатПроверки = -1)
+  1) SELECT из oisuu81_t_MatemModelsLogs (РезультатПроверки = -1) — с начала
+     истории ошибок модели в источнике (MIN(ДатаПроверки)); ``errors_lookback_days``
+     работает как перекрытие, если MIN узнать нельзя
   2) нормализация колонок + fingerprint traceback
   3) дневная агрегация count по модели × fingerprint
-  4) append в Motor (guard: run_date/stem/slot/model_version/error_fingerprint)
+  4) append в Motor (guard: run_date/stem/slot/model_version/error_fingerprint
+     → повторный залив истории не дублирует дни)
 
 Synthetic — только в local/synthetic/run_errors.py.
 """
@@ -14,10 +17,12 @@ import hashlib
 import logging
 import re
 import sys
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
 
 _PIPELINE_ROOT = Path(__file__).resolve().parent
 if str(_PIPELINE_ROOT) not in sys.path:
@@ -95,21 +100,80 @@ def traceback_fingerprint(text: str) -> str:
     return hashlib.sha1(norm.encode("utf-8", errors="replace")).hexdigest()[:12]
 
 
-def load_errors_frame(settings: Settings) -> pd.DataFrame:
-    """Боевая выгрузка ошибок из OISUU.
-
-    ``РезультатПроверки = -1`` — сбой/ошибка модели (не успешный score).
-    Окно: ``ERRORS_LOOKBACK_DAYS``.
-    Фильтр ``ВидМодели``: ``ERRORS_MODEL_KINDS`` или default «Сутяжность» (main).
-    """
-    since = (datetime.now() - timedelta(days=settings.errors_lookback_days)).strftime(
-        "%Y-%m-%d"
-    )
+def _error_kinds(settings: Settings) -> tuple[str, ...]:
     kinds = tuple(settings.errors_model_kinds)
     if not kinds:
         raise ValueError(
             "errors_model_kinds empty — set ERRORS_MODEL_KINDS or "
             "DEFAULT_ERRORS_MODEL_KINDS in config.py"
+        )
+    return kinds
+
+
+def _source_min_check_date(settings: Settings) -> date | None:
+    """Первая ошибка модели в MatemModelsLogs — начало истории."""
+    kinds = _error_kinds(settings)
+    placeholders = ",".join("?" for _ in kinds)
+    sql = f"""
+        SELECT MIN(ДатаПроверки) AS min_date
+        FROM [OISUU_report].[dbo].[oisuu81_t_MatemModelsLogs] WITH (NOLOCK)
+        WHERE РезультатПроверки = -1
+          AND ВидМодели IN ({placeholders})
+    """
+    conn = connect_oisuu(settings)
+    try:
+        df = pd.read_sql(sql, conn, params=list(kinds))
+    finally:
+        conn.close()
+    value = df["min_date"].iloc[0] if len(df) else None
+    return None if value is None or pd.isna(value) else pd.Timestamp(value).date()
+
+
+def _last_stored_run_date(engine: Engine, settings: Settings) -> date | None:
+    """Последний день в Querulus_errors; None — таблицы нет / она пуста."""
+    sql = text(
+        f"SELECT MAX([run_date]) AS last_run "
+        f"FROM [{settings.schema}].[{settings.table_errors}]"
+    )
+    try:
+        with engine.connect() as conn:
+            value = conn.execute(sql).scalar()
+    except Exception as exc:  # noqa: BLE001 — таблицу создаёт ensure_monitoring_tables
+        logger.warning("errors: MAX(run_date) недоступен (%s)", exc)
+        return None
+    return None if value is None or pd.isna(value) else pd.Timestamp(value).date()
+
+
+def _resolve_since(
+    *,
+    source_min: date | None,
+    last_run: date | None,
+    overlap_days: int,
+    today: date,
+) -> date:
+    """Начало выгрузки: вся история ошибок, а без MIN — с последнего дня с перекрытием."""
+    overlap = timedelta(days=max(int(overlap_days), 0))
+    if source_min is not None:
+        return source_min
+    if last_run is not None:
+        return last_run - overlap
+    return today - overlap
+
+
+def load_errors_frame(settings: Settings, *, since: date | None = None) -> pd.DataFrame:
+    """Боевая выгрузка ошибок из OISUU.
+
+    ``РезультатПроверки = -1`` — сбой/ошибка модели (не успешный score).
+    ``since`` — начало окна (по умолчанию: с начала истории ошибок в источнике).
+    Фильтр ``ВидМодели``: ``ERRORS_MODEL_KINDS`` или default «Сутяжность» (main).
+    """
+    kinds = _error_kinds(settings)
+    if since is None:
+        since = _resolve_since(
+            source_min=_source_min_check_date(settings),
+            last_run=None,
+            overlap_days=settings.errors_lookback_days,
+            today=datetime.now().date(),
         )
     placeholders = ",".join("?" for _ in kinds)
     sql = f"""
@@ -226,9 +290,15 @@ def main() -> int:
     """Точка входа make automl / python errors.py."""
     settings = load_settings()
     logger.info("errors ← OISUU MatemModelsLogs → %s.%s", settings.schema, settings.table_errors)
-    raw = load_errors_frame(settings)
-    daily = aggregate_errors(raw)
     engine = get_engine(settings.grafana_sqlalchemy_url)
+    since = _resolve_since(
+        source_min=_source_min_check_date(settings),
+        last_run=_last_stored_run_date(engine, settings),
+        overlap_days=settings.errors_lookback_days,
+        today=datetime.now().date(),
+    )
+    raw = load_errors_frame(settings, since=since)
+    daily = aggregate_errors(raw)
     # guard: повторный прогон того же дня не дублирует строки
     n = write_append_guarded(
         daily,
