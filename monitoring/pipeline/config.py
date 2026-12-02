@@ -17,7 +17,7 @@ TABLE_FIN_EFFECT = "Querulus_FinEffect"
 # DataDrift:
 #   hive, train_filter, pickle/{stem}.pickle (фичи + decode),
 #   rg: sev_target_range из train_filter (иначе column_target > 0),
-#   DEFAULT_PSI_THRESHOLD
+#   DEFAULT_PSI_THRESHOLD, DEFAULT_DRIFT_ENGINE
 #   (Oracle-маршруты и prod-фильтры — в pipeline/datadrift.py)
 # FinEffect:
 #   hive у slot=main (без train_filter); витрина/PILOT_FILIALS — не здесь
@@ -80,6 +80,13 @@ DEFAULT_DRIFT_MODELS: tuple[dict, ...] = (
 )
 
 DEFAULT_PSI_THRESHOLD = 0.3
+
+# Движок PSI/KL/JS:
+#   "native"       — pipeline.drift_metrics (квантильные бины + NaN-бин);
+#   "mldataworker" — библиотечный mldataworker.datadrift.DataDrift.
+# Значения разных движков несравнимы — при переключении чистить историю.
+DEFAULT_DRIFT_ENGINE = "mldataworker"
+
 DEFAULT_ERRORS_LOOKBACK_DAYS = 14
 DEFAULT_ERRORS_MODEL_KINDS: tuple[str, ...] = ("Сутяжность",)
 

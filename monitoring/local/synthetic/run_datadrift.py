@@ -43,7 +43,9 @@ def main() -> int:
     ]
     if not features:
         raise ValueError("No shared feature columns between train and prod")
-    report = compute_datadrift_by_meta(train, prod, features)
+    report = compute_datadrift_by_meta(
+        train, prod, features, engine=settings.drift_engine
+    )
     if report.empty:
         logger.warning("Empty datadrift report")
         return 0

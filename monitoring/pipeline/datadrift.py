@@ -10,9 +10,12 @@
         ``prepare_dataset`` clf/rg — та же закодированная плоскость, что train;
       - ``model`` — уже закодированный output ответа модели
         (main/second_response.df.output), без повторного prepare;
-  * PSI/KL/JS — собственный ``pipeline.drift_metrics`` на закодированных
-    значениях (prepare_dataset / df.output); ``outboxml.datadrift`` не
-    используется: его ``compute_probs`` кладёт среднее вместо доли NaN;
+  * PSI/KL/JS — движок из ``config.DEFAULT_DRIFT_ENGINE`` (env ``DRIFT_ENGINE``):
+    ``native`` — ``pipeline.drift_metrics`` (квантильные бины + NaN-бин);
+    ``mldataworker`` — библиотечный ``mldataworker.datadrift.DataDrift``:
+    100 бинов без NaN-бина (``compute_probs`` кладёт среднее вместо доли
+    NaN), категории перекодируются общим LabelEncoder. Числа движков
+    несравнимы — при переключении чистить историю таблицы;
   * история — скользящие окна ``_DRIFT_WINDOW_DAYS`` дней по ``time_stamp``:
     PSI точки на дату D — на prod-строках ``D-13 … D`` (``date`` = последний
     день окна), поэтому в Grafana видно, как дрифт менялся. Сегодняшний
@@ -342,8 +345,16 @@ def _drift_metrics(
     *,
     n_bins: int = 100,
     categorical_columns: Iterable[str] = (),
+    engine: str = "native",
 ) -> tuple[pd.DataFrame, dict[Any, str]]:
-    """PSI/KL/JS — ``pipeline.drift_metrics`` (квантильные бины + NaN-бин)."""
+    """PSI/KL/JS — native (``pipeline.drift_metrics``) или mldataworker."""
+    if str(engine).strip().lower() == "mldataworker":
+        return _mldataworker_drift_metrics(
+            x_train,
+            x_prod,
+            n_bins=n_bins,
+            categorical_columns=categorical_columns,
+        )
     from pipeline.drift_metrics import compute_metrics
 
     return compute_metrics(
@@ -352,6 +363,82 @@ def _drift_metrics(
         n_bins=n_bins,
         categorical_columns=categorical_columns,
     )
+
+
+def _import_mldataworker() -> tuple[type, type]:
+    """DataDrift/DataContext из ``mldataworker``.
+
+    Локально пакет называется ``outboxml`` (новое имя) — подменяем имя
+    в ``sys.modules``, код дрифта при этом всегда импортирует mldataworker.
+    """
+    try:
+        from mldataworker.datadrift import DataDrift
+        from mldataworker.monitoring_result import DataContext
+
+        return DataDrift, DataContext
+    except ImportError:
+        pass
+    try:
+        import outboxml
+        import outboxml.datadrift
+        import outboxml.monitoring_result
+    except ImportError as exc:
+        raise RuntimeError(
+            "DRIFT_ENGINE=mldataworker, но пакет mldataworker не установлен"
+        ) from exc
+    sys.modules.setdefault("mldataworker", outboxml)
+    sys.modules.setdefault("mldataworker.datadrift", outboxml.datadrift)
+    sys.modules.setdefault("mldataworker.monitoring_result", outboxml.monitoring_result)
+    logger.warning(
+        "package mldataworker not found — using installed outboxml (same code)"
+    )
+    from mldataworker.datadrift import DataDrift
+    from mldataworker.monitoring_result import DataContext
+
+    return DataDrift, DataContext
+
+
+def _mldataworker_drift_metrics(
+    x_train: pd.DataFrame,
+    x_prod: pd.DataFrame,
+    *,
+    n_bins: int = 100,
+    categorical_columns: Iterable[str] = (),
+) -> tuple[pd.DataFrame, dict[Any, str]]:
+    """PSI/KL/JS — ``mldataworker.datadrift.DataDrift`` (API wheel: ``review``)."""
+    DataDrift, DataContext = _import_mldataworker()
+    cats = [
+        c
+        for c in categorical_columns
+        if c in x_train.columns and c in x_prod.columns
+    ]
+    x_train_c = x_train.copy()
+    x_prod_c = x_prod.copy()
+    types: dict[Any, str] = {
+        col: "CATEGORICAL" if col in cats else "NUMERICAL"
+        for col in x_train_c.columns
+    }
+    # общий LabelEncoder на train∪prod: transform новых prod-категорий не падает
+    for col in cats:
+        joined = pd.concat(
+            [x_train_c[col].astype("string"), x_prod_c[col].astype("string")],
+            ignore_index=True,
+        ).fillna("<NA>")
+        codes = pd.factorize(joined, sort=False)[0]
+        n_train = len(x_train_c)
+        x_train_c[col] = codes[:n_train]
+        x_prod_c[col] = codes[n_train:]
+
+    lib = DataDrift(n_bins=n_bins, full_calc=False)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        result = lib.review(DataContext(X_train=x_train_c, X_test=x_prod_c))
+    if not {"PSI", "KL", "JS"}.intersection(result.columns):
+        result = result.T
+    result = result.reset_index().rename(columns={"index": "col"})
+    for metric in ("PSI", "KL", "JS"):
+        if metric in result.columns:
+            result[metric] = pd.to_numeric(result[metric], errors="coerce")
+    return result, types
 
 
 def _decoded_stats(
@@ -469,8 +556,9 @@ def compute_datadrift(
     train_labels: pd.DataFrame | None = None,
     prod_labels: pd.DataFrame | None = None,
     categorical_columns: Iterable[str] | None = None,
+    engine: str = "native",
 ) -> pd.DataFrame:
-    """PSI/KL/JS (drift_metrics) на encoded; ``dif_*`` из labels; missing → пустой PSI."""
+    """PSI/KL/JS (engine: native|mldataworker) на encoded; ``dif_*`` из labels."""
     run_date = run_date or datetime.now().date()
     feat_list = [c for c in features if c not in META_COLS]
     parts: list[pd.DataFrame] = []
@@ -485,7 +573,10 @@ def compute_datadrift(
     )
     if feat_list and not x_train.empty and not x_prod.empty:
         metrics, lib_types = _drift_metrics(
-            x_train, x_prod, categorical_columns=categorical_columns or ()
+            x_train,
+            x_prod,
+            categorical_columns=categorical_columns or (),
+            engine=engine,
         )
         if not metrics.empty:
             skipped = [c for c in feat_list if c not in set(metrics["col"])]
@@ -570,6 +661,7 @@ def compute_datadrift_by_meta(
     features: list[str],
     *,
     run_date: date | None = None,
+    engine: str = "native",
 ) -> pd.DataFrame:
     """If stem/track present — per group; else one block."""
     run_date = run_date or datetime.now().date()
@@ -600,6 +692,7 @@ def compute_datadrift_by_meta(
             model_version=stem,
             model_label=label,
             run_date=run_date,
+            engine=engine,
         )
 
     parts = []
@@ -628,10 +721,11 @@ def compute_datadrift_by_meta(
                 model_version=stem,
                 model_label=label,
                 run_date=run_date,
+                engine=engine,
             )
         )
     if not parts:
-        return compute_datadrift(train, prod, features, run_date=run_date)
+        return compute_datadrift(train, prod, features, run_date=run_date, engine=engine)
     return pd.concat(parts, ignore_index=True)
 
 
@@ -1663,6 +1757,7 @@ def _drift_parts_for_route(
     track: str,
     restrict_to: Iterable[str] | None = None,
     run_date: date | None = None,
+    engine: str = "native",
 ) -> list[pd.DataFrame]:
     """PSI/KL/JS для одной модели на одной prod-плоскости (clf + rg части).
 
@@ -1724,6 +1819,7 @@ def _drift_parts_for_route(
         stem=stem,
         track=track,
         categorical_columns=label_maps.keys(),
+        engine=engine,
     )
     parts: list[pd.DataFrame] = []
     if clf_feats:
@@ -1814,11 +1910,12 @@ def main() -> int:
 
     routes = _DRIFT_ROUTES
     logger.info(
-        "datadrift ← Hive×%s models × Oracle×%s routes → %s.%s",
+        "datadrift ← Hive×%s models × Oracle×%s routes → %s.%s || engine=%s",
         len(settings.drift_models),
         len(routes),
         settings.schema,
         settings.table_drift,
+        settings.drift_engine,
     )
 
     states: list[dict[str, Any]] = []
@@ -1932,6 +2029,7 @@ def main() -> int:
                         prod_rg,
                         track=track,
                         run_date=run_date,
+                        engine=settings.drift_engine,
                         **route_kwargs,
                     )
                 )

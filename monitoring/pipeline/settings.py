@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import quote_plus
 
 from pipeline.config import (
+    DEFAULT_DRIFT_ENGINE,
     DEFAULT_DRIFT_MODELS,
     DEFAULT_EMAIL_RECEIVERS,
     DEFAULT_ERRORS_LOOKBACK_DAYS,
@@ -48,6 +49,7 @@ class Settings:
 
     # DataDrift: список моделей (slot/stem/hive/train_filter) — Hive
     drift_models: tuple[dict, ...]
+    drift_engine: str
     errors_lookback_days: int
     errors_model_kinds: tuple[str, ...]
 
@@ -136,6 +138,18 @@ def _split_csv(raw: str) -> tuple[str, ...]:
     return tuple(s.strip() for s in raw.split(",") if s.strip())
 
 
+_DRIFT_ENGINES = {"native": "native", "mldataworker": "mldataworker"}
+
+
+def _resolve_drift_engine() -> str:
+    raw = (_env("DRIFT_ENGINE") or DEFAULT_DRIFT_ENGINE).strip().lower()
+    if raw not in _DRIFT_ENGINES:
+        raise ValueError(
+            f"DRIFT_ENGINE={raw!r} unknown: use native | mldataworker"
+        )
+    return _DRIFT_ENGINES[raw]
+
+
 def load_settings() -> Settings:
     """Собрать Settings из env (Airflow или локальный pipeline/.env).
 
@@ -160,6 +174,7 @@ def load_settings() -> Settings:
         oracle_password=_env("PASSWORD_PROD8"),
         oracle_service_name=_env("SERVICE_NAME_PROD8"),
         drift_models=tuple(models),
+        drift_engine=_resolve_drift_engine(),
         errors_lookback_days=_env_int(
             "ERRORS_LOOKBACK_DAYS", default=DEFAULT_ERRORS_LOOKBACK_DAYS
         ),
