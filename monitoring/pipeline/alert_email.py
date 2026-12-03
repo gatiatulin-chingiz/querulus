@@ -55,6 +55,7 @@ EMAIL_SENDER = "artificial.intelligence@vsk.ru"
 
 _TABLE_COLS = [
     "model_name",
+    "stem",
     "date",
     "track",
     "col",

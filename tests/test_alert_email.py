@@ -77,6 +77,7 @@ class AlertEmailTests(unittest.TestCase):
         drift = pd.DataFrame(
             {
                 "model_name": ["querulus"] * 5,
+                "stem": ["ansamble_v1"] * 5,
                 "date": ["2026-06-01"] * 5,
                 "track": ["cf"] * 5,
                 "col": ["low", "boundary", "medium", "high", "invalid"],
@@ -100,6 +101,7 @@ class AlertEmailTests(unittest.TestCase):
             table.columns.tolist(),
             [
                 "model_name",
+                "stem",
                 "date",
                 "track",
                 "col",
