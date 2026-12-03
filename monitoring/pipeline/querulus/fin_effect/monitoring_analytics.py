@@ -1,4 +1,5 @@
 """Сегменты и аналитика мониторинга: Bpilot / Bam, варианты 1 и 2."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -20,10 +21,14 @@ from querulus.fin_effect.excel_explore import (
 RESULT_OUT_OF_MODEL = -100
 
 VARIANT2_LABELS = {
-    "ignored_zero_paid": "вызов=1, result=0, выплата=1 (результат проигнорирован)",
+    "ignored_zero_paid": (
+        "вызов=1, result=0, выплата=1 (результат проигнорирован)"
+    ),
     "out_of_model_paid": "вызов=1, result=−100, выплата=1 (вне модели)",
     "applied_one_paid": "вызов=1, result=1, выплата=1 (модель применена)",
-    "recommended_unpaid": "вызов=1, result=1, выплата=0 (рекомендация без доплаты)",
+    "recommended_unpaid": (
+        "вызов=1, result=1, выплата=0 (рекомендация без доплаты)"
+    ),
 }
 
 
@@ -132,7 +137,10 @@ def variant2_case_masks(
     result = _to_numeric(df[result_col])
     return {
         "ignored_zero_paid": base & call & result.eq(0) & pay,
-        "out_of_model_paid": base & call & result.eq(RESULT_OUT_OF_MODEL) & pay,
+        "out_of_model_paid": base
+        & call
+        & result.eq(RESULT_OUT_OF_MODEL)
+        & pay,
         "applied_one_paid": base & call & result.eq(1) & pay,
         "recommended_unpaid": base & call & result.eq(1) & ~pay,
     }
@@ -212,7 +220,10 @@ def path_share_table(
     lift_from: str | None = None,
     lift_to: str | None = None,
 ) -> pd.DataFrame:
-    if INCIDENT_FU_COL not in df.columns or INCIDENT_COURT_COL not in df.columns:
+    if (
+        INCIDENT_FU_COL not in df.columns
+        or INCIDENT_COURT_COL not in df.columns
+    ):
         df = enrich_incident_path_flags(df)
     agr = agreement_mask(df)
     pret = pretension_mask(df)
@@ -223,7 +234,12 @@ def path_share_table(
     by_label: dict[str, dict[str, Any]] = {}
     for label, mask in segments:
         row = _share_row(
-            mask, agr=agr, pret=pret, fu=fu, court=court, extra={"segment": label}
+            mask,
+            agr=agr,
+            pret=pret,
+            fu=fu,
+            court=court,
+            extra={"segment": label},
         )
         rows.append(row)
         by_label[label] = row
@@ -313,7 +329,9 @@ def shares_as_percent(df: pd.DataFrame) -> pd.DataFrame:
             or name.endswith("_of_base")
             or name.endswith("_of_called")
         ):
-            out[col] = (pd.to_numeric(out[col], errors="coerce") * 100).round(2)
+            out[col] = (pd.to_numeric(out[col], errors="coerce") * 100).round(
+                2
+            )
     return out
 
 
@@ -370,7 +388,9 @@ def filial_usage_stats(
     )
     pay = model_payout_loss_mask(df)
     rows: list[dict[str, Any]] = []
-    for filial, idx in df.loc[base].groupby(filial_col, dropna=False).groups.items():
+    for filial, idx in (
+        df.loc[base].groupby(filial_col, dropna=False).groups.items()
+    ):
         mask = base & df.index.isin(idx)
         n = int(mask.sum())
         b = buckets[mask]
@@ -387,13 +407,23 @@ def filial_usage_stats(
                 "control_share": float(n_control / n) if n else np.nan,
                 "n_applied_result1_paid": n_applied,
                 "applied_share": float(n_applied / n) if n else np.nan,
-                "share_result_0": float((b == "model_0").mean()) if n else np.nan,
-                "share_result_1": float((b == "model_1").mean()) if n else np.nan,
-                "share_out_of_model": float((b == "out_of_model").mean()) if n else np.nan,
+                "share_result_0": float((b == "model_0").mean())
+                if n
+                else np.nan,
+                "share_result_1": float((b == "model_1").mean())
+                if n
+                else np.nan,
+                "share_out_of_model": float((b == "out_of_model").mean())
+                if n
+                else np.nan,
             }
         )
     out = pd.DataFrame(rows)
-    return out.sort_values("n", ascending=False).reset_index(drop=True) if not out.empty else out
+    return (
+        out.sort_values("n", ascending=False).reset_index(drop=True)
+        if not out.empty
+        else out
+    )
 
 
 def filial_path_shares(
@@ -402,7 +432,10 @@ def filial_path_shares(
     filial_scope: FilialScope = "pilot",
     variant: int = 1,
 ) -> pd.DataFrame:
-    if INCIDENT_FU_COL not in df.columns or INCIDENT_COURT_COL not in df.columns:
+    if (
+        INCIDENT_FU_COL not in df.columns
+        or INCIDENT_COURT_COL not in df.columns
+    ):
         df = enrich_incident_path_flags(df)
     filial_col = resolve_column(df, "filial")
     if filial_col is None:
@@ -413,12 +446,20 @@ def filial_path_shares(
     fu = _as_bool01(df[INCIDENT_FU_COL]).astype(bool)
     court = _as_bool01(df[INCIDENT_COURT_COL]).astype(bool)
     rows: list[dict[str, Any]] = []
-    for filial, idx in df.loc[base].groupby(filial_col, dropna=False).groups.items():
+    for filial, idx in (
+        df.loc[base].groupby(filial_col, dropna=False).groups.items()
+    ):
         in_f = base & df.index.isin(idx)
         if variant == 1:
             segs = (
-                ("control", in_f & control_mask(df, filial_scope=filial_scope)),
-                ("model", in_f & model_rucheek_mask(df, filial_scope=filial_scope)),
+                (
+                    "control",
+                    in_f & control_mask(df, filial_scope=filial_scope),
+                ),
+                (
+                    "model",
+                    in_f & model_rucheek_mask(df, filial_scope=filial_scope),
+                ),
             )
         else:
             cases = variant2_case_masks(df, filial_scope=filial_scope)
@@ -457,7 +498,14 @@ def result_distribution(
     amount = _resolve_amount_col(df, amount_col)
     buckets = result_check_bucket(df[result_col])
     n_base = int(base.sum())
-    order = ("model_0", "model_1", "model_rucheek", "control", "other", "missing")
+    order = (
+        "model_0",
+        "model_1",
+        "model_rucheek",
+        "control",
+        "other",
+        "missing",
+    )
     rows: list[dict[str, Any]] = []
     mapping = (
         ("model_0", base & buckets.eq("model_0")),
@@ -523,20 +571,32 @@ def case_diagnostics(
     cases = variant2_case_masks(df, filial_scope=filial_scope)
     filial_col = resolve_column(df, "filial")
 
-    def _row(slice_name: str, filial: Any, mask_base: pd.Series) -> dict[str, Any]:
+    def _row(
+        slice_name: str, filial: Any, mask_base: pd.Series
+    ) -> dict[str, Any]:
         return {
             "slice": slice_name,
             "filial": filial,
             "n_base": int(mask_base.sum()),
-            "n_applied_one_paid": int((mask_base & cases["applied_one_paid"]).sum()),
-            "n_ignored_zero_paid": int((mask_base & cases["ignored_zero_paid"]).sum()),
-            "n_out_of_model_paid": int((mask_base & cases["out_of_model_paid"]).sum()),
-            "n_recommended_unpaid": int((mask_base & cases["recommended_unpaid"]).sum()),
+            "n_applied_one_paid": int(
+                (mask_base & cases["applied_one_paid"]).sum()
+            ),
+            "n_ignored_zero_paid": int(
+                (mask_base & cases["ignored_zero_paid"]).sum()
+            ),
+            "n_out_of_model_paid": int(
+                (mask_base & cases["out_of_model_paid"]).sum()
+            ),
+            "n_recommended_unpaid": int(
+                (mask_base & cases["recommended_unpaid"]).sum()
+            ),
         }
 
     rows = [_row("total", None, base)]
     if filial_col is not None:
-        for filial, idx in df.loc[base].groupby(filial_col, dropna=False).groups.items():
+        for filial, idx in (
+            df.loc[base].groupby(filial_col, dropna=False).groups.items()
+        ):
             rows.append(_row("filial", filial, base & df.index.isin(idx)))
     return pd.DataFrame(rows)
 
@@ -552,7 +612,9 @@ def build_variant_analytics(
         "segments_bpilot": shares_as_percent(
             compare_path_shares(df, filial_scope="pilot", variant=variant)
         ),
-        "filial_usage_all": shares_as_percent(filial_usage_stats(df, filial_scope="all")),
+        "filial_usage_all": shares_as_percent(
+            filial_usage_stats(df, filial_scope="all")
+        ),
         "filial_shares_bpilot": shares_as_percent(
             filial_path_shares(df, filial_scope="pilot", variant=variant)
         ),
@@ -566,7 +628,9 @@ def build_variant_analytics(
         "segments_bam": shares_as_percent(
             compare_path_shares(df, filial_scope="am", variant=variant)
         ),
-        "filial_usage_bam": shares_as_percent(filial_usage_stats(df, filial_scope="am")),
+        "filial_usage_bam": shares_as_percent(
+            filial_usage_stats(df, filial_scope="am")
+        ),
         "filial_shares_bam": shares_as_percent(
             filial_path_shares(df, filial_scope="am", variant=variant)
         ),

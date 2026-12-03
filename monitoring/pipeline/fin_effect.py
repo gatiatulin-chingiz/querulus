@@ -1,11 +1,12 @@
 """Финэффект Querulus → Motor.agrafana.Querulus_FinEffect (wide).
 
 Источники (prod) — это НЕ Oracle SPR:
-  * monitoring — OISUU ``ВитринаСутяжность`` (или файл FIN_EFFECT_MONITORING_PATH)
+  * monitoring — OISUU ``ВитринаСутяжность``
+    (или файл FIN_EFFECT_MONITORING_PATH)
   * retro      — Hive ``models.querulus_train_dataset``, последняя партиция
     data_date (или файл FIN_EFFECT_RETRO_PATH); override таблицы:
-    FIN_EFFECT_RETRO_HIVE. Hive-таблицы моделей (``models.querulus_ansamble_*``)
-    не подходят: в них нет суммовых/ПСР-колонок контракта ретро.
+    FIN_EFFECT_RETRO_HIVE. Hive-таблицы моделей не подходят:
+    в них нет суммовых/ПСР-колонок контракта ретро.
 
 Расчёт — пакет ``querulus.fin_effect`` (ITT / coverage / annual / paths).
 
@@ -16,6 +17,7 @@
 
 Synthetic — только в ``local/synthetic/run_fin_effect.py``.
 """
+
 from __future__ import annotations
 
 import logging
@@ -31,26 +33,23 @@ import pandas as pd
 _PIPELINE_ROOT = Path(__file__).resolve().parent
 if str(_PIPELINE_ROOT) not in sys.path:
     sys.path.insert(0, str(_PIPELINE_ROOT))
-import _bootstrap_path  # noqa: F401 — monorepo + standalone GitLab clone
+import _bootstrap_path  # noqa: E402, F401
 
-# monorepo: examples/querulus/src; контур: vendored pipeline/querulus (PYTHONPATH=PIPE)
+# Monorepo: examples/querulus/src; контур: vendor pipeline/querulus.
 _QUERULUS_SRC = _PIPELINE_ROOT.parent.parent / "src"
 if _QUERULUS_SRC.is_dir() and str(_QUERULUS_SRC) not in sys.path:
     sys.path.insert(0, str(_QUERULUS_SRC))
 
 
-from pipeline.settings import Settings, load_settings
-from pipeline.db import connect_oisuu
-from pipeline.write_sql import get_engine, write_append_guarded
+from pipeline.db import connect_oisuu  # noqa: E402
+from pipeline.settings import Settings, load_settings  # noqa: E402
+from pipeline.write_sql import get_engine, write_append_guarded  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger("fin_effect")
 
-# Коды РезультатПроверки в витрине: −100 = вне модели, 0/1 = контроль/ручеёк
-RESULT_OUT_OF_MODEL = -100
-RESULT_ELIGIBLE = {0, 1, RESULT_OUT_OF_MODEL}
 FILIAL_ALL = "(все)"  # агрегат «по всей сети» в wide-таблице
-# Метки в Motor/Grafana: финэффект только для slot=main; stem по умолчанию «prod».
+# Метки Motor/Grafana: только slot=main, stem по умолчанию «prod».
 FIN_EFFECT_STEM = "prod"
 FIN_EFFECT_SLOT = "main"
 FIN_EFFECT_VITRINA = "[OISUU_report].[dbo].[ВитринаСутяжность]"
@@ -164,12 +163,13 @@ class FinEffectComputeResult:
     instruments_attention: pd.DataFrame
 
 
-def compute_fin_effect_weekly(job: FinEffectJob, **kwargs: Any) -> FinEffectComputeResult:
+def compute_fin_effect_weekly(
+    job: FinEffectJob, **kwargs: Any
+) -> FinEffectComputeResult:
     """Понедельный ряд ITT/Yult + coverage по филиалам + path/attn снимки."""
     from querulus.fin_effect.monitoring_report import FORMULA_VERSION
     from querulus.fin_effect.monitoring_snapshots import (
         PILOT_START_DEFAULT,
-        filter_monitoring_by_application_date,
         run_weekly_monitoring_series,
     )
 
@@ -204,24 +204,20 @@ def compute_fin_effect_weekly(job: FinEffectJob, **kwargs: Any) -> FinEffectComp
         model_label=label,
         formula_version=FORMULA_VERSION,
     )
-    coverage_filial = _coverage_by_filial_weekly(
-        job.monitoring_df,
-        week_ends=series.week_ends,
-        pilot_start=pilot_start,
-        stem=job.stem,
-        slot=job.slot,
-        model_label=label,
-        formula_version=FORMULA_VERSION,
-        filter_fn=filter_monitoring_by_application_date,
-    )
-    coverage_filial = _merge_filial_itt(
-        coverage_filial,
-        series.filial_effects_weekly,
-        stem=job.stem,
-        slot=job.slot,
-        model_label=label,
-        formula_version=FORMULA_VERSION,
-    )
+    coverage_filial = series.filial_effects_weekly.rename(
+        columns={"n": "n_incidents"}
+    ).copy()
+    if not coverage_filial.empty:
+        coverage_filial["week_start"] = pd.to_datetime(
+            coverage_filial["week_end"], errors="coerce"
+        ).dt.date
+        coverage_filial["stem"] = job.stem
+        coverage_filial["slot"] = job.slot
+        coverage_filial["model_label"] = label
+        coverage_filial["formula_version"] = FORMULA_VERSION
+        coverage_filial["coverage"] = (
+            coverage_filial["n_model"] / coverage_filial["n_incidents"]
+        ).where(coverage_filial["n_incidents"] > 0)
     paths_src = (
         series.path_shares_weekly
         if not series.path_shares_weekly.empty
@@ -258,13 +254,26 @@ def build_wide_frame(result: FinEffectComputeResult) -> pd.DataFrame:
     """Merge weekly + filial coverage + paths + attn → one wide table."""
     keys = ["week_start", "stem", "slot", "filial"]
     weekly = result.weekly.copy()
-    if not weekly.empty:
-        weekly["filial"] = FILIAL_ALL
-        if "n_control" not in weekly.columns:
-            weekly["n_control"] = np.nan
-        for col in _ATTN_COLS:
-            if col not in weekly.columns:
-                weekly[col] = np.nan
+    if weekly.empty:
+        raise RuntimeError("fin_effect weekly: no ok rows for wide report")
+    if "status" in weekly.columns and weekly["status"].ne("ok").any():
+        raise RuntimeError("fin_effect weekly: unsuccessful financial rows")
+    for column in ("itt", "net"):
+        if (
+            column not in weekly
+            or not np.isfinite(pd.to_numeric(weekly[column], errors="coerce"))
+            .fillna(False)
+            .all()
+        ):
+            raise RuntimeError(
+                f"fin_effect weekly: invalid financial placeholder ({column})"
+            )
+    weekly["filial"] = FILIAL_ALL
+    if "n_control" not in weekly.columns:
+        weekly["n_control"] = np.nan
+    for col in _ATTN_COLS:
+        if col not in weekly.columns:
+            weekly[col] = np.nan
 
     filial = result.coverage_by_filial.copy()
     if not filial.empty:
@@ -301,7 +310,9 @@ def build_wide_frame(result: FinEffectComputeResult) -> pd.DataFrame:
                 wide[col] = wide[col].combine_first(wide[pcol])
                 wide = wide.drop(columns=[pcol])
         if "n_model_path" in wide.columns:
-            wide["n_model"] = wide["n_model"].combine_first(wide["n_model_path"])
+            wide["n_model"] = wide["n_model"].combine_first(
+                wide["n_model_path"]
+            )
             wide = wide.drop(columns=["n_model_path"])
 
     attn = result.instruments_attention.copy()
@@ -322,7 +333,9 @@ def _finalize_wide(df: pd.DataFrame) -> pd.DataFrame:
     work = df.copy()
     if work.empty:
         return pd.DataFrame(columns=WIDE_COLS)
-    work["week_start"] = pd.to_datetime(work["week_start"], errors="coerce").dt.date
+    work["week_start"] = pd.to_datetime(
+        work["week_start"], errors="coerce"
+    ).dt.date
     work["filial"] = work["filial"].fillna("(пусто)").astype(str)
     if "model_label" not in work.columns:
         work["model_label"] = work["stem"].astype(str)
@@ -360,7 +373,9 @@ def _finalize_wide(df: pd.DataFrame) -> pd.DataFrame:
 def _log_weekly_status(weekly: pd.DataFrame, *, stem: str) -> None:
     """Статусы недельных срезов: без ok-недель нет строк filial='(все)'."""
     if weekly.empty or "status" not in weekly.columns:
-        logger.warning("fin_effect weekly: пустой ряд срезов для stem=%s", stem)
+        logger.warning(
+            "fin_effect weekly: пустой ряд срезов для stem=%s", stem
+        )
         return
     counts = weekly["status"].value_counts().to_dict()
     logger.info("fin_effect weekly statuses || stem=%s || %s", stem, counts)
@@ -369,7 +384,8 @@ def _log_weekly_status(weekly: pd.DataFrame, *, stem: str) -> None:
         return
     tail = bad[["week_end", "status", "n_rows", "reason"]].tail(5)
     logger.warning(
-        "fin_effect weekly: %s из %s срезов не ok для stem=%s, последние:\\n%s",
+        "fin_effect weekly: %s из %s срезов не ok "
+        "для stem=%s, последние:\\n%s",
         len(bad),
         len(weekly),
         stem,
@@ -386,25 +402,28 @@ def _weekly_frame(
     formula_version: str,
 ) -> pd.DataFrame:
     if weekly.empty:
-        return pd.DataFrame()
+        raise RuntimeError(f"fin_effect weekly: no ok rows for stem={stem}")
 
     ok = weekly
     if "status" in weekly.columns:
         ok = weekly.loc[weekly["status"].eq("ok")].copy()
     if ok.empty:
-        logger.warning("fin_effect weekly: no ok rows for stem=%s", stem)
-        return pd.DataFrame()
+        raise RuntimeError(f"fin_effect weekly: no ok rows for stem={stem}")
 
     week_col = "week_end" if "week_end" in ok.columns else "snapshot_at"
     n_rows = pd.to_numeric(ok.get("n_rows"), errors="coerce")
     n_model = pd.to_numeric(ok.get("n_model"), errors="coerce")
     itt = pd.to_numeric(ok.get("yult_effect"), errors="coerce")
-    annual_window = pd.to_numeric(ok.get("annual_window_yult"), errors="coerce")
+    annual_window = pd.to_numeric(
+        ok.get("annual_window_yult"), errors="coerce"
+    )
     coverage = (n_model / n_rows).where(n_rows > 0)
 
     return pd.DataFrame(
         {
-            "week_start": pd.to_datetime(ok[week_col], errors="coerce").dt.date,
+            "week_start": pd.to_datetime(
+                ok[week_col], errors="coerce"
+            ).dt.date,
             "stem": stem,
             "slot": slot,
             "model_label": model_label,
@@ -451,7 +470,9 @@ def _weekly_frame(
             "fu_share_control": pd.to_numeric(
                 ok.get("fu_share_control"), errors="coerce"
             ),
-            "fu_share_model": pd.to_numeric(ok.get("fu_share_model"), errors="coerce"),
+            "fu_share_model": pd.to_numeric(
+                ok.get("fu_share_model"), errors="coerce"
+            ),
             "fu_share_lift_pp": pd.to_numeric(
                 ok.get("fu_share_lift_pp"), errors="coerce"
             ),
@@ -513,7 +534,9 @@ def _instruments_attn_frame(
         "share_none_control_pct": "agr_control_pct",
         "share_none_model_pct": "agr_model_pct",
     }
-    out = out.rename(columns={k: v for k, v in rename.items() if k in out.columns})
+    out = out.rename(
+        columns={k: v for k, v in rename.items() if k in out.columns}
+    )
     out["filial"] = out["filial"].fillna("(пусто)").astype(str)
     for col in _ATTN_COLS:
         if col in out.columns:
@@ -521,120 +544,7 @@ def _instruments_attn_frame(
     return out
 
 
-def _merge_filial_itt(
-    coverage: pd.DataFrame,
-    filial_effects: pd.DataFrame,
-    *,
-    stem: str,
-    slot: str,
-    model_label: str,
-    formula_version: str,
-) -> pd.DataFrame:
-    """Положить стратифицированный ITT / n_control на строки филиалов.
-
-    annual_* не трогаем — экстраполяция только на сеть («(все)»).
-    n_model в coverage — eligible в ручейке; из effects не перетираем
-    (ITT n_model приходит через path shares при наличии).
-    """
-    if filial_effects is None or filial_effects.empty:
-        return coverage
-    fe = filial_effects.copy()
-    week_col = "week_end" if "week_end" in fe.columns else "week_start"
-    fe["week_start"] = pd.to_datetime(fe[week_col], errors="coerce").dt.date
-    fe["filial"] = fe["filial"].fillna("(пусто)").astype(str)
-    fe["itt"] = pd.to_numeric(fe.get("itt"), errors="coerce")
-    fe["n_control"] = pd.to_numeric(fe.get("n_control"), errors="coerce")
-    keep = ["week_start", "filial", "itt", "n_control"]
-    fe = fe[keep].drop_duplicates(subset=["week_start", "filial"], keep="last")
-
-    if coverage is None or coverage.empty:
-        out = fe.copy()
-        out["stem"] = stem
-        out["slot"] = slot
-        out["model_label"] = model_label
-        out["formula_version"] = formula_version
-        out["n_incidents"] = np.nan
-        out["n_model"] = np.nan
-        out["coverage"] = np.nan
-        return out
-
-    base = coverage.copy()
-    if "itt" not in base.columns:
-        base["itt"] = np.nan
-    if "n_control" not in base.columns:
-        base["n_control"] = np.nan
-    merged = base.merge(fe, on=["week_start", "filial"], how="left", suffixes=("", "_fe"))
-    for col in ("itt", "n_control"):
-        fcol = f"{col}_fe"
-        if fcol in merged.columns:
-            # приоритет у стратифицированного расчёта
-            merged[col] = merged[fcol].combine_first(merged[col])
-            merged = merged.drop(columns=[fcol])
-    return merged
-
-
-def _coverage_by_filial_weekly(
-    monitoring_df: pd.DataFrame,
-    *,
-    week_ends: list,
-    pilot_start: str,
-    stem: str,
-    slot: str,
-    model_label: str,
-    formula_version: str,
-    filter_fn,
-) -> pd.DataFrame:
-    work = monitoring_df.copy()
-    result_col = _first_col(
-        work, ("РезультатПроверки", "result_check", "ResultCheck")
-    )
-    filial_col = _first_col(work, ("Филиал", "Filial", "filial", "FILIAL"))
-    if result_col is None or filial_col is None:
-        logger.warning(
-            "coverage by filial skipped: no РезультатПроверки/Филиал for stem=%s",
-            stem,
-        )
-        return pd.DataFrame()
-
-    rows: list[dict[str, Any]] = []
-    for week_end in week_ends:
-        subset = filter_fn(work, end=week_end, start=pilot_start)
-        if subset.empty:
-            continue
-        result = pd.to_numeric(subset[result_col], errors="coerce")
-        eligible = subset.loc[result.isin(RESULT_ELIGIBLE)].copy()
-        if eligible.empty:
-            continue
-        eligible["_is_model"] = (
-            pd.to_numeric(eligible[result_col], errors="coerce") != RESULT_OUT_OF_MODEL
-        )
-        eligible["_filial"] = (
-            eligible[filial_col].astype("string").fillna("(пусто)").astype(str)
-        )
-        for filial, part in eligible.groupby("_filial", dropna=False):
-            n = len(part)
-            n_model = int(part["_is_model"].sum())
-            rows.append(
-                {
-                    "week_start": pd.Timestamp(week_end).date(),
-                    "stem": stem,
-                    "slot": slot,
-                    "model_label": model_label,
-                    "filial": str(filial),
-                    "n_incidents": n,
-                    "n_model": n_model,
-                    "coverage": (n_model / n) if n else np.nan,
-                    "formula_version": formula_version,
-                }
-            )
-    return pd.DataFrame(rows)
-
-
-def _first_col(df: pd.DataFrame, names: tuple[str, ...]) -> str | None:
-    return next((n for n in names if n in df.columns), None)
-
-
-# --- extract (prod: OISUU vittrina + Hive train as retro) ----------------------
+# Источники: витрина OISUU + Hive train в качестве ретро.
 
 
 def _read_table(path: Path) -> pd.DataFrame:
@@ -647,7 +557,7 @@ def _read_table(path: Path) -> pd.DataFrame:
 
 
 def _main_hive_table() -> str:
-    """Ретро — train dataset с суммовыми/ПСР-колонками (не Hive-таблица модели)."""
+    """Ретро — train dataset с суммовыми/ПСР-колонками."""
     override = os.environ.get("FIN_EFFECT_RETRO_HIVE", "").strip()
     if override:
         return override
@@ -679,24 +589,28 @@ def _load_retro(settings: Settings) -> pd.DataFrame:
     logger.info("fin_effect retro ← Hive %s (last data_date)", hive)
     df = HadoopExtractor(
         sql_query=_retro_hive_sql(hive),
-        to_df="querulus_fin_effect_retro.parquet",
         app_name="querulus_fin_effect",
     ).extract_dataset()
     missing = [c for c in _RETRO_CONTRACT_COLUMNS if c not in df.columns]
     if missing:
         logger.warning(
-            "fin_effect retro: нет колонок контракта %s — недельные срезы упадут",
+            "fin_effect retro: нет колонок контракта %s — "
+            "недельные срезы упадут",
             missing,
         )
-    logger.info("fin_effect retro loaded || table=%s || shape=%s", hive, tuple(df.shape))
+    logger.info(
+        "fin_effect retro loaded || table=%s || shape=%s",
+        hive,
+        tuple(df.shape),
+    )
     return df
 
 
 def _load_monitoring_vitrina(settings: Settings) -> pd.DataFrame:
     """Витрина сутяжности из OISUU (не SPR-логи).
 
-    Override: FIN_EFFECT_MONITORING_PATH — готовый csv/parquet (отладка / снимок).
-    enrich_incident_path_flags — флаги ФУ/суда на уровне инцидента (если есть querulus).
+    FIN_EFFECT_MONITORING_PATH — csv/parquet для отладки.
+    enrich_incident_path_flags добавляет флаги ФУ/суда на уровне инцидента.
     """
     if settings.fin_effect_monitoring_path:
         df = _read_table(Path(settings.fin_effect_monitoring_path))
@@ -714,7 +628,9 @@ def _load_monitoring_vitrina(settings: Settings) -> pd.DataFrame:
     finally:
         conn.close()
     try:
-        from querulus.fin_effect.excel_explore import enrich_incident_path_flags
+        from querulus.fin_effect.excel_explore import (
+            enrich_incident_path_flags,
+        )
 
         df = enrich_incident_path_flags(df)
     except Exception as exc:  # noqa: BLE001 — на контуре без querulus src не валим весь шаг
@@ -730,7 +646,7 @@ def _load_monitoring_vitrina(settings: Settings) -> pd.DataFrame:
 def load_fin_effect_jobs(settings: Settings) -> list[FinEffectJob]:
     """Собрать jobs: одна витрина × список stem (история смен main).
 
-    По умолчанию stem/slot — константы ``FIN_EFFECT_STEM`` / ``FIN_EFFECT_SLOT``.
+    По умолчанию stem/slot из FIN_EFFECT_STEM / FIN_EFFECT_SLOT.
     Опционально ``FIN_EFFECT_STEMS`` (csv) для истории смен.
     Retro: Hive train main (как datadrift) или ``FIN_EFFECT_RETRO_PATH``.
     """
@@ -782,8 +698,7 @@ def main() -> int:
     )
     wide = _finalize_wide(wide)
     if wide.empty:
-        logger.warning("Empty fin_effect wide report")
-        return 0
+        raise RuntimeError("Empty fin_effect wide report: no ok weekly rows")
 
     engine = get_engine(settings.grafana_sqlalchemy_url)
     n = write_append_guarded(

@@ -1,4 +1,5 @@
-"""Local-only: synthetic monitoring/retro → pipeline fin_effect compute + write."""
+"""Local-only: synthetic monitoring/retro → pipeline fin_effect + write."""
+
 from __future__ import annotations
 
 import logging
@@ -14,18 +15,20 @@ _MONITORING = _SYNTH.parents[1]
 if str(_MONITORING) not in sys.path:
     sys.path.insert(0, str(_MONITORING))
 
-from pipeline.settings import load_settings
-from pipeline.fin_effect import (
+from pipeline.fin_effect import (  # noqa: E402
     FILIAL_ALL,
-    FinEffectJob,
     PILOT_FILIALS,
-    RESULT_OUT_OF_MODEL,
     WIDE_COLS,
+    FinEffectJob,
     _finalize_wide,
     build_wide_frame,
     compute_fin_effect_weekly,
 )
-from pipeline.write_sql import get_engine, write_append_guarded
+from pipeline.settings import load_settings  # noqa: E402
+from pipeline.write_sql import get_engine, write_append_guarded  # noqa: E402
+from querulus.fin_effect.excel_monitoring import (  # noqa: E402
+    RESULT_OUT_OF_MODEL,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger("local.fin_effect")
@@ -50,11 +53,15 @@ def _build_monitoring_claims(*, n_rows: int, seed: int) -> pd.DataFrame:
     payout = (result == 1) & (rng.random(n_rows) < 0.6)
     agreement = (result == 1) & (rng.random(n_rows) < 0.5)
     today = pd.Timestamp.today().normalize()
-    psr = np.where(rng.random(n_rows) < 0.08, rng.uniform(1_000, 30_000, n_rows), 0.0)
+    psr = np.where(
+        rng.random(n_rows) < 0.08, rng.uniform(1_000, 30_000, n_rows), 0.0
+    )
     frame = pd.DataFrame(
         {
             "Убыток": [f"SYN-{index:06d}" for index in range(n_rows)],
-            "НомерИнцидент": [f"INC-{index // 2:06d}" for index in range(n_rows)],
+            "НомерИнцидент": [
+                f"INC-{index // 2:06d}" for index in range(n_rows)
+            ],
             "Филиал": rng.choice(PILOT_FILIALS, size=n_rows),
             "ФормаВозмещения": np.where(agreement, "Соглашение", "Денежная"),
             "УбытокСтатус": "Первичный",
@@ -62,11 +69,15 @@ def _build_monitoring_claims(*, n_rows: int, seed: int) -> pd.DataFrame:
             "РезультатПроверки": result,
             "СуммаПлатежа": rng.uniform(30_000, 250_000, n_rows),
             "СуммаКВыплате": rng.uniform(30_000, 250_000, n_rows),
-            "СуммаОсновногоДолгаЗаявлено": rng.uniform(20_000, 300_000, n_rows),
+            "СуммаОсновногоДолгаЗаявлено": rng.uniform(
+                20_000, 300_000, n_rows
+            ),
             "Сумма рекомендованная к доплате по модулю": np.where(
                 result == 1, rng.uniform(10_000, 80_000, n_rows), 0.0
             ),
-            "Иные затраты": np.where(payout, rng.uniform(5_000, 60_000, n_rows), 0.0),
+            "Иные затраты": np.where(
+                payout, rng.uniform(5_000, 60_000, n_rows), 0.0
+            ),
             "Выплата по модели": payout.astype(int),
             "Заключено соглашение": agreement.astype(int),
             "ВызовМодельСутяжность": np.where(
@@ -103,19 +114,27 @@ def _build_monitoring_claims(*, n_rows: int, seed: int) -> pd.DataFrame:
 
 def _build_synthetic_retro(*, n_rows: int, seed: int) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
-    nonpilot = ("Московский", "Санкт-Петербургский", "Казанский", "Новосибирский")
+    nonpilot = (
+        "Московский",
+        "Санкт-Петербургский",
+        "Казанский",
+        "Новосибирский",
+    )
     filials = list(PILOT_FILIALS) + list(nonpilot)
     end = pd.Timestamp("2025-06-30")
     start = end - pd.DateOffset(years=2)
     days = (end - start).days
-    dates = start + pd.to_timedelta(rng.integers(0, max(days, 1), n_rows), unit="D")
+    dates = start + pd.to_timedelta(
+        rng.integers(0, max(days, 1), n_rows), unit="D"
+    )
     amount = rng.uniform(20_000, 200_000, n_rows)
     return pd.DataFrame(
         {
             "FILIAL": rng.choice(filials, size=n_rows),
             "LOSS_DATE": dates,
             "TARGET_FREQ_AMOUNT": amount,
-            "RECOVEREDMAINDEBT_LAST_INST_SUM": amount * rng.uniform(0.3, 0.9, n_rows),
+            "RECOVEREDMAINDEBT_LAST_INST_SUM": amount
+            * rng.uniform(0.3, 0.9, n_rows),
             "Сумма_взыскано_по_ФУ": np.where(
                 rng.random(n_rows) < 0.1, amount * 0.2, 0.0
             ),
@@ -143,9 +162,7 @@ def build_synthetic_frames(
 
 
 def main() -> int:
-    data_dir = Path(
-        os.environ.get("SYNTHETIC_DATA_DIR", str(_SYNTH / "data"))
-    )
+    data_dir = Path(os.environ.get("SYNTHETIC_DATA_DIR", str(_SYNTH / "data")))
     data_dir.mkdir(parents=True, exist_ok=True)
     mon_path = data_dir / "fin_effect_monitoring.csv"
     retro_path = data_dir / "fin_effect_retro.csv"

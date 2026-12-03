@@ -1,27 +1,36 @@
 """Лог снимков финэффекта и понедельный ряд с декомпозицией дельт."""
+
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from html import escape
+from itertools import pairwise
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from querulus.fin_effect.excel_explore import resolve_column
-from querulus.fin_effect.excel_monitoring import (
+from .excel_explore import resolve_column
+from .excel_monitoring import (
+    PILOT_FILIALS,
     MonitoringEffectResult,
-    estimate_monitoring_effect,
+    TerminalRetroPriors,
+    _estimate_monitoring_effect,
+    compute_terminal_priors,
 )
-from querulus.fin_effect.monitoring_report import (
-    FORMULA_VERSION,
+from .monitoring_report import (
     _CSS,
+    FORMULA_VERSION,
     _c,
     _formula,
     _table,
 )
+
+logger = logging.getLogger(__name__)
 
 PILOT_START_DEFAULT = "2026-04-20"
 SNAPSHOT_FILENAME = "fin_effect_snapshots.csv"
@@ -98,12 +107,14 @@ def _path_share_from_segments(by_seg: pd.DataFrame) -> dict[str, float]:
             continue
         control = (
             float(by_seg.loc["control", src_col])
-            if "control" in by_seg.index and pd.notna(by_seg.loc["control", src_col])
+            if "control" in by_seg.index
+            and pd.notna(by_seg.loc["control", src_col])
             else np.nan
         )
         model = (
             float(by_seg.loc["model", src_col])
-            if "model" in by_seg.index and pd.notna(by_seg.loc["model", src_col])
+            if "model" in by_seg.index
+            and pd.notna(by_seg.loc["model", src_col])
             else np.nan
         )
         lift = np.nan
@@ -150,7 +161,10 @@ def path_share_rows_from_result(
     filial_paths = getattr(result, "filial_path_shares", None)
     if filial_paths is None or filial_paths.empty:
         return rows
-    if "filial" not in filial_paths.columns or "segment" not in filial_paths.columns:
+    if (
+        "filial" not in filial_paths.columns
+        or "segment" not in filial_paths.columns
+    ):
         return rows
     for filial, part in filial_paths.groupby("filial", dropna=False):
         by_seg = part.set_index("segment")
@@ -177,7 +191,9 @@ def path_share_rows_from_result(
     return rows
 
 
-def _effect_row(result: MonitoringEffectResult, horizon: str) -> dict[str, float]:
+def _effect_row(
+    result: MonitoringEffectResult, horizon: str
+) -> dict[str, float]:
     effects = result.effect_summary.set_index("horizon")
     if horizon not in effects.index:
         return {
@@ -189,8 +205,12 @@ def _effect_row(result: MonitoringEffectResult, horizon: str) -> dict[str, float
     row = effects.loc[horizon]
     return {
         "effect": float(row["effect_per_case"]),
-        "ci_low": float(row["ci_low"]) if "ci_low" in row and pd.notna(row["ci_low"]) else np.nan,
-        "ci_high": float(row["ci_high"]) if "ci_high" in row and pd.notna(row["ci_high"]) else np.nan,
+        "ci_low": float(row["ci_low"])
+        if "ci_low" in row and pd.notna(row["ci_low"])
+        else np.nan,
+        "ci_high": float(row["ci_high"])
+        if "ci_high" in row and pd.notna(row["ci_high"])
+        else np.nan,
         "unstratified": float(row["unstratified_effect"]),
     }
 
@@ -210,7 +230,8 @@ def snapshot_row_from_result(
     ann = annual.loc["ult"] if "ult" in annual.index else None
     paths = _path_share_flat(result)
     return {
-        "snapshot_at": snapshot_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "snapshot_at": snapshot_at
+        or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "t_calc": result.t_calc.date().isoformat(),
         "formula_version": formula_version,
         "source_label": source_label,
@@ -235,32 +256,45 @@ def snapshot_row_from_result(
             float(ann["annual_pilot_full"]) if ann is not None else np.nan
         ),
         "annual_pilot_full_yult_ci_low": (
-            float(ann["annual_pilot_full_ci_low"]) if ann is not None else np.nan
+            float(ann["annual_pilot_full_ci_low"])
+            if ann is not None
+            else np.nan
         ),
         "annual_pilot_full_yult_ci_high": (
-            float(ann["annual_pilot_full_ci_high"]) if ann is not None else np.nan
+            float(ann["annual_pilot_full_ci_high"])
+            if ann is not None
+            else np.nan
         ),
         "annual_network_current_yult": (
             float(ann["annual_network_current"]) if ann is not None else np.nan
         ),
         "annual_network_current_yult_ci_low": (
-            float(ann["annual_network_current_ci_low"]) if ann is not None else np.nan
+            float(ann["annual_network_current_ci_low"])
+            if ann is not None
+            else np.nan
         ),
         "annual_network_current_yult_ci_high": (
-            float(ann["annual_network_current_ci_high"]) if ann is not None else np.nan
+            float(ann["annual_network_current_ci_high"])
+            if ann is not None
+            else np.nan
         ),
         "annual_network_full_yult": (
             float(ann["annual_network_full"]) if ann is not None else np.nan
         ),
         "annual_network_full_yult_ci_low": (
-            float(ann["annual_network_full_ci_low"]) if ann is not None else np.nan
+            float(ann["annual_network_full_ci_low"])
+            if ann is not None
+            else np.nan
         ),
         "annual_network_full_yult_ci_high": (
-            float(ann["annual_network_full_ci_high"]) if ann is not None else np.nan
+            float(ann["annual_network_full_ci_high"])
+            if ann is not None
+            else np.nan
         ),
         "annual_network_full_compliance_yult": (
             float(ann["annual_network_full_compliance"])
-            if ann is not None and "annual_network_full_compliance" in ann.index
+            if ann is not None
+            and "annual_network_full_compliance" in ann.index
             else np.nan
         ),
         **paths,
@@ -268,7 +302,8 @@ def snapshot_row_from_result(
             float(ann["N_pilot_eligible_year"]) if ann is not None else np.nan
         ),
         "n_model_obs": (
-            float(ann["N_model_obs"]) if ann is not None and "N_model_obs" in ann.index
+            float(ann["N_model_obs"])
+            if ann is not None and "N_model_obs" in ann.index
             else int(quality.get("n_model", 0))
         ),
         "network_multiplier": (
@@ -354,7 +389,9 @@ def filter_monitoring_by_application_date(
     return monitoring_df.loc[mask].copy()
 
 
-def _filial_contributions(filial_effects: pd.DataFrame, horizon: str) -> pd.DataFrame:
+def _filial_contributions(
+    filial_effects: pd.DataFrame, horizon: str
+) -> pd.DataFrame:
     part = filial_effects.loc[
         filial_effects["horizon"].astype(str).eq(horizon)
     ].copy()
@@ -366,9 +403,9 @@ def _filial_contributions(filial_effects: pd.DataFrame, horizon: str) -> pd.Data
     total_n = float(part["n"].sum())
     part["weight"] = part["n"] / total_n if total_n else np.nan
     part["contribution"] = part["weight"] * part["effect_control_minus_model"]
-    return part.rename(
-        columns={"effect_control_minus_model": "effect"}
-    )[["filial", "n", "effect", "weight", "contribution"]]
+    return part.rename(columns={"effect_control_minus_model": "effect"})[
+        ["filial", "n", "effect", "weight", "contribution"]
+    ]
 
 
 def _group_means_ult(result: MonitoringEffectResult) -> dict[str, float]:
@@ -426,7 +463,9 @@ def _unit_level_table(frame: pd.DataFrame) -> pd.DataFrame:
             "od": work["_od"],
             "age_days": work["_age_days"],
             "agreement": work["_agreement"].fillna(False).astype(bool),
-            "has_pretension": work["_has_pretension"].fillna(False).astype(bool),
+            "has_pretension": work["_has_pretension"]
+            .fillna(False)
+            .astype(bool),
             "has_fu": work["_has_fu"].fillna(False).astype(bool),
             "has_court": work["_has_court"].fillna(False).astype(bool),
             "application_date": pd.to_datetime(
@@ -467,7 +506,7 @@ def _group_delta_table(
         if "status" in weekly.columns
         else []
     )
-    for prev_key, key in zip(ok_weeks, ok_weeks[1:]):
+    for prev_key, key in pairwise(ok_weeks):
         prev = group_means_by_week.get(prev_key)
         cur = group_means_by_week.get(key)
         if prev is None or cur is None:
@@ -484,9 +523,7 @@ def _group_delta_table(
         )
         # ITT = mean_c − mean_m → ΔITT ≈ Δmean_c − Δmean_m
         contrib_control = delta_control
-        contrib_model = (
-            -delta_model if pd.notna(delta_model) else np.nan
-        )
+        contrib_model = -delta_model if pd.notna(delta_model) else np.nan
         delta_itt_unstrat = (
             contrib_control + contrib_model
             if pd.notna(contrib_control) and pd.notna(contrib_model)
@@ -495,7 +532,8 @@ def _group_delta_table(
         week_row = weekly.loc[weekly["week_end"].astype(str).eq(key)]
         delta_yult = (
             float(week_row.iloc[0]["delta_yult"])
-            if not week_row.empty and "delta_yult" in week_row.columns
+            if not week_row.empty
+            and "delta_yult" in week_row.columns
             and pd.notna(week_row.iloc[0].get("delta_yult"))
             else np.nan
         )
@@ -519,6 +557,7 @@ def _group_delta_table(
                 if pd.notna(delta_model) and delta_model < 0
                 else "без изменения"
             )
+
         def _fmt(value: Any) -> str:
             if pd.isna(value):
                 return "—"
@@ -526,7 +565,9 @@ def _group_delta_table(
 
         read = (
             f"Сильнее потянул {leader} ({leader_dir}): "
-            f"control Δmean={_fmt(delta_control)}₽ → вклад {_fmt(contrib_control)}; "
+            f"control Δmean={_fmt(delta_control)}₽ → вклад {
+                _fmt(contrib_control)
+            }; "
             f"model Δmean={_fmt(delta_model)}₽ → вклад {_fmt(contrib_model)}"
         )
         rows.append(
@@ -568,12 +609,17 @@ def _loss_drivers_table(
         if "status" in weekly.columns
         else []
     )
-    for prev_key, key in zip(ok_weeks, ok_weeks[1:]):
+    for prev_key, key in pairwise(ok_weeks):
         cur_tbl = loss_by_week.get(key)
         prev_tbl = loss_by_week.get(prev_key)
         prev_means = group_means_by_week.get(prev_key)
         cur_means = group_means_by_week.get(key)
-        if cur_tbl is None or prev_tbl is None or prev_means is None or cur_means is None:
+        if (
+            cur_tbl is None
+            or prev_tbl is None
+            or prev_means is None
+            or cur_means is None
+        ):
             continue
         if cur_tbl.empty or "incident_id" not in cur_tbl.columns:
             continue
@@ -581,9 +627,9 @@ def _loss_drivers_table(
         cur_ids = set(cur_tbl["incident_id"].astype(str).tolist())
         new_ids = cur_ids - prev_ids
         shared_ids = cur_ids & prev_ids
-        prev_paid = prev_tbl.set_index(
-            prev_tbl["incident_id"].astype(str)
-        )["paid"]
+        prev_paid = prev_tbl.set_index(prev_tbl["incident_id"].astype(str))[
+            "paid"
+        ]
         cur_indexed = cur_tbl.set_index(cur_tbl["incident_id"].astype(str))
 
         week_rows: list[dict[str, Any]] = []
@@ -613,7 +659,9 @@ def _loss_drivers_table(
                     "application_date": rec.get("application_date"),
                     "yult": yult,
                     "paid_prev": np.nan,
-                    "paid_cur": float(rec["paid"]) if pd.notna(rec["paid"]) else np.nan,
+                    "paid_cur": float(rec["paid"])
+                    if pd.notna(rec["paid"])
+                    else np.nan,
                     "delta_paid": np.nan,
                     "estimated_itt_pull": pull,
                     "severity": _severity_flags(rec),
@@ -628,7 +676,9 @@ def _loss_drivers_table(
                 continue
             paid_cur = float(rec["paid"]) if pd.notna(rec["paid"]) else np.nan
             paid_prev_v = prev_paid.loc[incident_id]
-            paid_prev_f = float(paid_prev_v) if pd.notna(paid_prev_v) else np.nan
+            paid_prev_f = (
+                float(paid_prev_v) if pd.notna(paid_prev_v) else np.nan
+            )
             if pd.isna(paid_cur) or pd.isna(paid_prev_f):
                 continue
             delta_paid = paid_cur - paid_prev_f
@@ -651,7 +701,9 @@ def _loss_drivers_table(
                     "group": group,
                     "filial": rec["filial"],
                     "application_date": rec.get("application_date"),
-                    "yult": float(rec["yult"]) if pd.notna(rec["yult"]) else np.nan,
+                    "yult": float(rec["yult"])
+                    if pd.notna(rec["yult"])
+                    else np.nan,
                     "paid_prev": paid_prev_f,
                     "paid_cur": paid_cur,
                     "delta_paid": delta_paid,
@@ -668,7 +720,10 @@ def _loss_drivers_table(
             if part.empty:
                 continue
             part = part.reindex(
-                part["estimated_itt_pull"].abs().sort_values(ascending=False).index
+                part["estimated_itt_pull"]
+                .abs()
+                .sort_values(ascending=False)
+                .index
             ).head(top_n)
             rows.extend(part.to_dict("records"))
     return pd.DataFrame(rows)
@@ -718,7 +773,7 @@ def run_weekly_monitoring_series(
 ) -> WeeklySeriesResult:
     """Кумулятивные срезы по week_end: заявления ≤ week_end, t_calc=week_end.
 
-    Платежи — как в текущей витрине (не архив на ту дату). Bootstrap по умолчанию
+    Платежи — из текущей витрины (не архив на ту дату). Bootstrap по умолчанию
     выключен для скорости; CI в ряду будут пустыми, пока iterations>0.
     """
     as_of_ts = (
@@ -739,27 +794,56 @@ def run_weekly_monitoring_series(
     instruments_attention_latest = pd.DataFrame()
     instruments_attn_parts: list[pd.DataFrame] = []
 
+    # Ретро-контракт неизменен между срезами, включая его возможную ошибку.
+    priors: TerminalRetroPriors | Exception | None = None
     for week_end in ends:
-        subset = filter_monitoring_by_application_date(
-            monitoring_df,
-            end=week_end,
-            start=pilot_start,
+        started = perf_counter()
+        key = week_end.date().isoformat()
+        subset_shape = (0, monitoring_df.shape[1])
+        prepared_shape = None
+        status = "error"
+        reason = ""
+        logger.info(
+            "weekly start || week_end=%s || source_shape=%s",
+            key,
+            monitoring_df.shape,
         )
-        if len(subset) < min_rows:
-            weekly_rows.append(
-                {
-                    "week_end": week_end.date().isoformat(),
-                    "status": "skipped_small_n",
-                    "n_rows": len(subset),
-                    "yult_effect": np.nan,
-                    "reason": f"n<{min_rows}",
-                }
-            )
-            continue
         try:
-            result = estimate_monitoring_effect(
+            subset = filter_monitoring_by_application_date(
+                monitoring_df,
+                end=week_end,
+                start=pilot_start,
+            )
+            subset_shape = subset.shape
+            if len(subset) < min_rows:
+                status = "skipped_small_n"
+                reason = f"n<{min_rows}"
+                weekly_rows.append(
+                    {
+                        "week_end": key,
+                        "status": status,
+                        "n_rows": len(subset),
+                        "yult_effect": np.nan,
+                        "reason": reason,
+                    }
+                )
+                continue
+            if priors is None:
+                try:
+                    priors = compute_terminal_priors(
+                        retro_df,
+                        pilot_filials=PILOT_FILIALS,
+                        lookback_years=lookback_years,
+                        as_of=retro_as_of,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    priors = exc
+            if isinstance(priors, Exception):
+                raise priors
+            result = _estimate_monitoring_effect(
                 subset,
                 retro_df,
+                priors=priors,
                 t_calc=week_end,
                 residual_share=residual_share,
                 discount_rate=discount_rate,
@@ -769,24 +853,37 @@ def run_weekly_monitoring_series(
                 bootstrap_compliance_iterations=bootstrap_compliance_iterations,
                 bootstrap_n_jobs=bootstrap_n_jobs,
             )
+            prepared_shape = result.frame.shape
+            status = "ok"
         except Exception as exc:  # noqa: BLE001 — ряд не должен падать целиком
+            reason = f"{type(exc).__name__}: {exc}"
             weekly_rows.append(
                 {
-                    "week_end": week_end.date().isoformat(),
+                    "week_end": key,
                     "status": "error",
-                    "n_rows": len(subset),
+                    "n_rows": subset_shape[0],
                     "yult_effect": np.nan,
-                    "reason": f"{type(exc).__name__}: {exc}",
+                    "reason": reason,
                 }
             )
             continue
+        finally:
+            logger.info(
+                "weekly done || week_end=%s || status=%s || duration=%.3fs "
+                "|| shape=%s -> %s || reason=%s",
+                key,
+                status,
+                perf_counter() - started,
+                subset_shape,
+                prepared_shape,
+                reason,
+            )
 
         snap = snapshot_row_from_result(
             result,
             note=f"weekly cumulative ≤ {week_end.date().isoformat()}",
             snapshot_at=week_end.date().isoformat(),
         )
-        key = week_end.date().isoformat()
         snap["week_end"] = key
         snap["status"] = "ok"
         snap["reason"] = ""
@@ -806,11 +903,15 @@ def run_weekly_monitoring_series(
                     {
                         "week_end": key,
                         "filial": (
-                            str(filial_val) if pd.notna(filial_val) else "(пусто)"
+                            str(filial_val)
+                            if pd.notna(filial_val)
+                            else "(пусто)"
                         ),
                         "itt": (
                             float(fe_row["effect_control_minus_model"])
-                            if pd.notna(fe_row.get("effect_control_minus_model"))
+                            if pd.notna(
+                                fe_row.get("effect_control_minus_model")
+                            )
                             else np.nan
                         ),
                         "n_control": int(fe_row.get("n_control", 0) or 0),
@@ -826,7 +927,9 @@ def run_weekly_monitoring_series(
         else:
             instruments_attention_latest = pd.DataFrame()
 
-        contrib_by_week[key] = _filial_contributions(result.filial_effects, "ult")
+        contrib_by_week[key] = _filial_contributions(
+            result.filial_effects, "ult"
+        )
         loss_level = _unit_level_table(result.frame)
         loss_by_week[key] = loss_level
         group_means_by_week[key] = _group_means_ult(result)
@@ -983,12 +1086,14 @@ def _filial_delta_table(
         if "status" in weekly.columns
         else []
     )
-    for prev_key, key in zip(ok_weeks, ok_weeks[1:]):
+    for prev_key, key in pairwise(ok_weeks):
         prev = contrib_by_week.get(prev_key)
         cur = contrib_by_week.get(key)
         if prev is None or cur is None or prev.empty or cur.empty:
             continue
-        merged = cur.merge(prev, on="filial", how="outer", suffixes=("_cur", "_prev"))
+        merged = cur.merge(
+            prev, on="filial", how="outer", suffixes=("_cur", "_prev")
+        )
         for col in (
             "n_cur",
             "n_prev",
@@ -1007,7 +1112,10 @@ def _filial_delta_table(
             merged["contribution_cur"] - merged["contribution_prev"]
         )
         top = merged.reindex(
-            merged["delta_contribution"].abs().sort_values(ascending=False).index
+            merged["delta_contribution"]
+            .abs()
+            .sort_values(ascending=False)
+            .index
         ).head(5)
         for rec in top.to_dict("records"):
             rows.append(
@@ -1040,7 +1148,7 @@ def save_weekly_outputs(
 
 
 def build_weekly_html(series: WeeklySeriesResult) -> str:
-    """HTML: понедельные показатели, Δ control/model, топ убытков и филиалов."""
+    """HTML: недельные показатели, Δ control/model, топ убытков и филиалов."""
     generated = datetime.now().strftime("%Y-%m-%d %H:%M")
     show_cols = [
         c
@@ -1076,361 +1184,468 @@ def build_weekly_html(series: WeeklySeriesResult) -> str:
 <body>
 <div class="page">
   <h1>Понедельный ряд финансового эффекта</h1>
-  <p class="sub">Сформировано {escape(generated)} · версия {FORMULA_VERSION}</p>
+  <p class="sub">Сформировано {escape(generated)} · версия {
+        FORMULA_VERSION
+    }</p>
   <div class="card">
     <p>{escape(series.note)}</p>
     <p>Стартовое окно пилота → week_end (кумулятивно). Частота: W-SUN + финальный as_of.</p>
-    {_formula(
-        "Общая логика ряда",
-        [
-            "Срез week_end: инциденты с ДатаЗаявления ≤ week_end, t_calc = week_end",
-            "<b>Yult</b> = paid + факт ПСР + NPV(остаток хвоста); paid = Σ СуммаПлатежа <b>из текущей витрины</b> "
-            "(не архив платежей на ту дату)",
-            "<b>ITT(H)</b> = Σ<sub>f</sub> w<sub>f</sub>·(Ȳ<sub>H</sub>(control,f) − Ȳ<sub>H</sub>(model,f)), "
-            "w<sub>f</sub> = N<sub>f</sub>/Σ N<sub>g</sub>",
-        ],
-        "Плюс ITT = control дороже model = экономия модели.",
-    )}
+    {
+        _formula(
+            "Общая логика ряда",
+            [
+                (
+                    "Срез week_end: инциденты с ДатаЗаявления ≤ week_end, "
+                    "t_calc = week_end"
+                ),
+                (
+                    "<b>Yult</b> = paid + факт ПСР + NPV(остаток хвоста); "
+                    "paid = Σ СуммаПлатежа <b>из текущей витрины</b> "
+                    "(не архив платежей на ту дату)"
+                ),
+                (
+                    "<b>ITT(H)</b> = Σ<sub>f</sub> w<sub>f</sub>·"
+                    "(Ȳ<sub>H</sub>(control,f) − Ȳ<sub>H</sub>(model,f)), "
+                    "w<sub>f</sub> = N<sub>f</sub>/Σ N<sub>g</sub>"
+                ),
+            ],
+            "Плюс ITT = control дороже model = экономия модели.",
+        )
+    }
   </div>
   <h2>Главные показатели</h2>
   <div class="card">
-    {_table(
-      weekly_show,
-      columns={
-        "week_end": _c("week_end", "Конец недели / финальный as_of-срез"),
-        "status": _c("status", "Статус среза: ok, skipped_small_n или error"),
-        "n_rows": _c(
-            "n",
-            "Число инцидентов в кумулятивном окне",
-            "count(incidents | ДатаЗаявления ≤ week_end)",
-        ),
-        "n_control": _c(
-            "n_c",
-            "Число инцидентов control",
-            "count(group = control)",
-        ),
-        "n_model": _c(
-            "n_m",
-            "Число инцидентов model",
-            "count(group = model)",
-        ),
-        "yult_effect": _c(
-            "ITT Yult",
-            "Стратифицированный ITT по Yult, ₽/инцидент",
-            "Σ_f w_f · (mean_c,f − mean_m,f), YH = Yult",
-        ),
-        "delta_yult": _c(
-            "ΔYult",
-            "Изменение ITT Yult к предыдущей ok-неделе",
-            "yult_effect(week) − yult_effect(prev)",
-        ),
-        "ci_yult_includes_0": _c(
-            "CI∋0",
-            "true, если 95% CI ITT Yult содержит 0",
-            "ci_low ≤ 0 ≤ ci_high",
-        ),
-        "n_new_losses": _c(
-            "new",
-            "Число новых инцидентов относительно prev",
-            "|incident_ids(week) ∖ incident_ids(prev)|",
-        ),
-        "shared_mean_paid_delta": _c(
-            "Δpaid shared",
-            "Среднее изменение оплаты по общим инцидентам",
-            "mean_i∈shared (paid_i,week − paid_i,prev)",
-        ),
-        "annual_window_yult": _c(
-            "окно Yult",
-            "Эффект за период работы модели (50/50)",
-            "yult_effect × n_model",
-        ),
-        "annual_pilot_current_yult": _c(
-            "год пилот 50/50",
-            "Годовой эффект на пилоте 50/50",
-            "yult_effect × share_model × N_year",
-        ),
-        "annual_network_current_yult": _c(
-            "год все филиалы 50/50",
-            "Годовой эффект все филиалы (50/50)",
-            "yult_effect × N_model_cur × network_multiplier",
-        ),
-        "annual_network_full_yult": _c(
-            "год все филиалы 100%",
-            "Годовой эффект все филиалы (100%)",
-            "annual_pilot_full_yult × network_multiplier",
-        ),
-        "annual_network_full_compliance_yult": _c(
-            "год без людей",
-            "Годовой эффект без участия людей",
-            "ITT_100 × N_year × network_multiplier",
-        ),
-        "agreement_share_control": _c(
-            "согл. control %",
-            "Доля соглашений в control, %",
-        ),
-        "agreement_share_model": _c(
-            "согл. model %",
-            "Доля соглашений в model, %",
-        ),
-        "agreement_share_lift_pp": _c(
-            "Δ согл. п.п.",
-            "Изменение доли соглашений: model − control, п.п.",
-        ),
-        "pretension_share_control": _c(
-            "прет. control %",
-            "Доля претензий в control, %",
-        ),
-        "pretension_share_model": _c(
-            "прет. model %",
-            "Доля претензий в model, %",
-        ),
-        "pretension_share_lift_pp": _c(
-            "Δ прет. п.п.",
-            "Изменение доли претензий: model − control, п.п.",
-        ),
-        "fu_share_control": _c("ФУ control %", "Доля ФУ в control, %"),
-        "fu_share_model": _c("ФУ model %", "Доля ФУ в model, %"),
-        "fu_share_lift_pp": _c(
-            "Δ ФУ п.п.",
-            "Изменение доли ФУ: model − control, п.п.",
-        ),
-        "court_share_control": _c("суд control %", "Доля суда в control, %"),
-        "court_share_model": _c("суд model %", "Доля суда в model, %"),
-        "court_share_lift_pp": _c(
-            "Δ суд п.п.",
-            "Изменение доли суда: model − control, п.п.",
-        ),
-        "why_moved": _c("why", "Краткая сводка причин сдвига недели"),
-        "reason": _c("reason", "Текст ошибки или причина skip"),
-      },
-      rows=[
-        "Одна строка = кумулятивный срез пилота от старта до week_end.",
-        "Первая ok-неделя — база ряда (delta_* пустые).",
-      ],
-      notes=[
-        "Платежи на всех срезах — из одной текущей выгрузки витрины: прошлые недели "
-        "могут «пересчитаться», если СуммаПлатежа дописалась.",
-      ],
-    )}
+    {
+        _table(
+            weekly_show,
+            columns={
+                "week_end": _c(
+                    "week_end", "Конец недели / финальный as_of-срез"
+                ),
+                "status": _c(
+                    "status", "Статус среза: ok, skipped_small_n или error"
+                ),
+                "n_rows": _c(
+                    "n",
+                    "Число инцидентов в кумулятивном окне",
+                    "count(incidents | ДатаЗаявления ≤ week_end)",
+                ),
+                "n_control": _c(
+                    "n_c",
+                    "Число инцидентов control",
+                    "count(group = control)",
+                ),
+                "n_model": _c(
+                    "n_m",
+                    "Число инцидентов model",
+                    "count(group = model)",
+                ),
+                "yult_effect": _c(
+                    "ITT Yult",
+                    "Стратифицированный ITT по Yult, ₽/инцидент",
+                    "Σ_f w_f · (mean_c,f − mean_m,f), YH = Yult",
+                ),
+                "delta_yult": _c(
+                    "ΔYult",
+                    "Изменение ITT Yult к предыдущей ok-неделе",
+                    "yult_effect(week) − yult_effect(prev)",
+                ),
+                "ci_yult_includes_0": _c(
+                    "CI∋0",
+                    "true, если 95% CI ITT Yult содержит 0",
+                    "ci_low ≤ 0 ≤ ci_high",
+                ),
+                "n_new_losses": _c(
+                    "new",
+                    "Число новых инцидентов относительно prev",
+                    "|incident_ids(week) ∖ incident_ids(prev)|",
+                ),
+                "shared_mean_paid_delta": _c(
+                    "Δpaid shared",
+                    "Среднее изменение оплаты по общим инцидентам",
+                    "mean_i∈shared (paid_i,week − paid_i,prev)",
+                ),
+                "annual_window_yult": _c(
+                    "окно Yult",
+                    "Эффект за период работы модели (50/50)",
+                    "yult_effect × n_model",
+                ),
+                "annual_pilot_current_yult": _c(
+                    "год пилот 50/50",
+                    "Годовой эффект на пилоте 50/50",
+                    "yult_effect × share_model × N_year",
+                ),
+                "annual_network_current_yult": _c(
+                    "год все филиалы 50/50",
+                    "Годовой эффект все филиалы (50/50)",
+                    "yult_effect × N_model_cur × network_multiplier",
+                ),
+                "annual_network_full_yult": _c(
+                    "год все филиалы 100%",
+                    "Годовой эффект все филиалы (100%)",
+                    "annual_pilot_full_yult × network_multiplier",
+                ),
+                "annual_network_full_compliance_yult": _c(
+                    "год без людей",
+                    "Годовой эффект без участия людей",
+                    "ITT_100 × N_year × network_multiplier",
+                ),
+                "agreement_share_control": _c(
+                    "согл. control %",
+                    "Доля соглашений в control, %",
+                ),
+                "agreement_share_model": _c(
+                    "согл. model %",
+                    "Доля соглашений в model, %",
+                ),
+                "agreement_share_lift_pp": _c(
+                    "Δ согл. п.п.",
+                    "Изменение доли соглашений: model − control, п.п.",
+                ),
+                "pretension_share_control": _c(
+                    "прет. control %",
+                    "Доля претензий в control, %",
+                ),
+                "pretension_share_model": _c(
+                    "прет. model %",
+                    "Доля претензий в model, %",
+                ),
+                "pretension_share_lift_pp": _c(
+                    "Δ прет. п.п.",
+                    "Изменение доли претензий: model − control, п.п.",
+                ),
+                "fu_share_control": _c("ФУ control %", "Доля ФУ в control, %"),
+                "fu_share_model": _c("ФУ model %", "Доля ФУ в model, %"),
+                "fu_share_lift_pp": _c(
+                    "Δ ФУ п.п.",
+                    "Изменение доли ФУ: model − control, п.п.",
+                ),
+                "court_share_control": _c(
+                    "суд control %", "Доля суда в control, %"
+                ),
+                "court_share_model": _c("суд model %", "Доля суда в model, %"),
+                "court_share_lift_pp": _c(
+                    "Δ суд п.п.",
+                    "Изменение доли суда: model − control, п.п.",
+                ),
+                "why_moved": _c("why", "Краткая сводка причин сдвига недели"),
+                "reason": _c("reason", "Текст ошибки или причина skip"),
+            },
+            rows=[
+                (
+                    "Одна строка = кумулятивный срез пилота "
+                    "от старта до week_end."
+                ),
+                "Первая ok-неделя — база ряда (delta_* пустые).",
+            ],
+            notes=[
+                (
+                    "Платежи на всех срезах — из одной текущей выгрузки "
+                    "витрины: прошлые недели "
+                    "могут «пересчитаться», если СуммаПлатежа дописалась."
+                ),
+            ],
+        )
+    }
   </div>
   <h2>Куда уехали control и model</h2>
   <div class="card">
-    {_formula(
-        "Связь средних групп и Δ ITT",
-        [
-            "<b>ITT</b> ≈ mean(control) − mean(model)  (здесь без стратификации по филиалам)",
-            "<b>Δmean_control</b> = mean_control(week) − mean_control(prev)",
-            "<b>Δmean_model</b> = mean_model(week) − mean_model(prev)",
-            "<b>itt_contrib_control</b> = Δmean_control",
-            "<b>itt_contrib_model</b> = −Δmean_model",
-            "<b>delta_itt_unstratified</b> = itt_contrib_control + itt_contrib_model",
-        ],
-        "Если model подешевел (Δmean_model &lt; 0), вклад model в Δ ITT положительный: "
-        "−(отрицательное) = плюс. Это не «ошибка знака».",
-    )}
-    {_table(
-      series.group_deltas,
-      columns={
-        "prev_week_end": _c("пред. неделя", "Конец предыдущей ok-недели"),
-        "week_end": _c("тек. неделя", "Конец текущей ok-недели"),
-        "mean_control_prev": _c(
-            "mean_c prev",
-            "Средний Yult control на prev",
-            "mean(Yult | control, prev)",
-        ),
-        "mean_control_cur": _c(
-            "mean_c cur",
-            "Средний Yult control на текущей",
-            "mean(Yult | control, week)",
-        ),
-        "delta_mean_control": _c(
-            "Δmean_c",
-            "Изменение среднего Yult control",
-            "mean_control_cur − mean_control_prev",
-        ),
-        "n_control_prev": _c("n_c prev", "N control на prev"),
-        "n_control_cur": _c("n_c cur", "N control на текущей"),
-        "mean_model_prev": _c(
-            "mean_m prev",
-            "Средний Yult model на prev",
-            "mean(Yult | model, prev)",
-        ),
-        "mean_model_cur": _c(
-            "mean_m cur",
-            "Средний Yult model на текущей",
-            "mean(Yult | model, week)",
-        ),
-        "delta_mean_model": _c(
-            "Δmean_m",
-            "Изменение среднего Yult model",
-            "mean_model_cur − mean_model_prev",
-        ),
-        "n_model_prev": _c("n_m prev", "N model на prev"),
-        "n_model_cur": _c("n_m cur", "N model на текущей"),
-        "itt_contrib_control": _c(
-            "вклад c",
-            "Вклад control в Δ ITT без страт; «+» = control подорожал",
-            "itt_contrib_control = delta_mean_control",
-        ),
-        "itt_contrib_model": _c(
-            "вклад m",
-            "Вклад model в Δ ITT без страт; «+» = model подешевел",
-            "itt_contrib_model = −delta_mean_model",
-        ),
-        "delta_itt_unstratified": _c(
-            "ΔITT без страт",
-            "Сумма вкладов групп без весов филиалов",
-            "itt_contrib_control + itt_contrib_model",
-        ),
-        "delta_yult_stratified": _c(
-            "ΔITT страт",
-            "Фактический Δ ITT Yult со стратификацией (из главной таблицы)",
-            "delta_yult из ряда weekly",
-        ),
-        "dominant_group": _c(
-            "лидер",
-            "Группа с большим |Δmean|",
-            "argmax(|delta_mean_control|, |delta_mean_model|)",
-        ),
-        "readout": _c("readout", "Текстовая расшифровка знаков и вкладов"),
-      },
-      rows=[
-        "Одна строка на пару соседних ok-недель.",
-      ],
-      formulas=[
-        "Пример: mean_model 142k → 131k ⇒ Δmean_m = −11k ⇒ вклад m = −(−11k) = +11k",
-      ],
-      notes=[
-        "delta_itt_unstratified может отличаться от delta_yult_stratified из-за весов филиалов.",
-      ],
-    )}
+    {
+        _formula(
+            "Связь средних групп и Δ ITT",
+            [
+                (
+                    "<b>ITT</b> ≈ mean(control) − mean(model)  "
+                    "(здесь без стратификации по филиалам)"
+                ),
+                (
+                    "<b>Δmean_control</b> = mean_control(week) "
+                    "− mean_control(prev)"
+                ),
+                "<b>Δmean_model</b> = mean_model(week) − mean_model(prev)",
+                "<b>itt_contrib_control</b> = Δmean_control",
+                "<b>itt_contrib_model</b> = −Δmean_model",
+                (
+                    "<b>delta_itt_unstratified</b> = "
+                    "itt_contrib_control + itt_contrib_model"
+                ),
+            ],
+            "Если model подешевел (Δmean_model &lt; 0), "
+            "вклад model в Δ ITT положительный: "
+            "−(отрицательное) = плюс. Это не «ошибка знака».",
+        )
+    }
+    {
+        _table(
+            series.group_deltas,
+            columns={
+                "prev_week_end": _c(
+                    "пред. неделя", "Конец предыдущей ok-недели"
+                ),
+                "week_end": _c("тек. неделя", "Конец текущей ok-недели"),
+                "mean_control_prev": _c(
+                    "mean_c prev",
+                    "Средний Yult control на prev",
+                    "mean(Yult | control, prev)",
+                ),
+                "mean_control_cur": _c(
+                    "mean_c cur",
+                    "Средний Yult control на текущей",
+                    "mean(Yult | control, week)",
+                ),
+                "delta_mean_control": _c(
+                    "Δmean_c",
+                    "Изменение среднего Yult control",
+                    "mean_control_cur − mean_control_prev",
+                ),
+                "n_control_prev": _c("n_c prev", "N control на prev"),
+                "n_control_cur": _c("n_c cur", "N control на текущей"),
+                "mean_model_prev": _c(
+                    "mean_m prev",
+                    "Средний Yult model на prev",
+                    "mean(Yult | model, prev)",
+                ),
+                "mean_model_cur": _c(
+                    "mean_m cur",
+                    "Средний Yult model на текущей",
+                    "mean(Yult | model, week)",
+                ),
+                "delta_mean_model": _c(
+                    "Δmean_m",
+                    "Изменение среднего Yult model",
+                    "mean_model_cur − mean_model_prev",
+                ),
+                "n_model_prev": _c("n_m prev", "N model на prev"),
+                "n_model_cur": _c("n_m cur", "N model на текущей"),
+                "itt_contrib_control": _c(
+                    "вклад c",
+                    "Вклад control в Δ ITT без страт; «+» = control подорожал",
+                    "itt_contrib_control = delta_mean_control",
+                ),
+                "itt_contrib_model": _c(
+                    "вклад m",
+                    "Вклад model в Δ ITT без страт; «+» = model подешевел",
+                    "itt_contrib_model = −delta_mean_model",
+                ),
+                "delta_itt_unstratified": _c(
+                    "ΔITT без страт",
+                    "Сумма вкладов групп без весов филиалов",
+                    "itt_contrib_control + itt_contrib_model",
+                ),
+                "delta_yult_stratified": _c(
+                    "ΔITT страт",
+                    "Фактический Δ ITT Yult со стратификацией "
+                    "(из главной таблицы)",
+                    "delta_yult из ряда weekly",
+                ),
+                "dominant_group": _c(
+                    "лидер",
+                    "Группа с большим |Δmean|",
+                    "argmax(|delta_mean_control|, |delta_mean_model|)",
+                ),
+                "readout": _c(
+                    "readout", "Текстовая расшифровка знаков и вкладов"
+                ),
+            },
+            rows=[
+                "Одна строка на пару соседних ok-недель.",
+            ],
+            formulas=[
+                (
+                    "Пример: mean_model 142k → 131k ⇒ Δmean_m = −11k "
+                    "⇒ вклад m = −(−11k) = +11k"
+                ),
+            ],
+            notes=[
+                (
+                    "delta_itt_unstratified может отличаться "
+                    "от delta_yult_stratified из-за весов филиалов."
+                ),
+            ],
+        )
+    }
   </div>
   <h2>Топ инцидентов по вкладу в Δ ITT</h2>
   <div class="card">
-    {_formula(
-        "Оценка вклада инцидента (диагностика, не точная декомпозиция)",
-        [
-            "<b>sign</b> = +1 для control, −1 для model "
-            "(потому что ITT = mean_control − mean_model)",
-            "<b>new_incident</b>: estimated_itt_pull = sign × (Yult − mean_group_prev) / (N_group_prev + 1)",
-            "<b>payment_update</b>: estimated_itt_pull = sign × Δpaid / N_group_cur, "
-            "только если |Δpaid| ≥ 1 ₽",
-            "В топ: до {TOP_LOSS_DRIVERS_PER_KIND} new_incident и до "
-            "{TOP_LOSS_DRIVERS_PER_KIND} payment_update с наибольшим |pull|",
-        ],
-        "paid_prev / delta_paid пустые у new_incident: на прошлой неделе инцидента ещё не было.",
-    )}
-    {_table(
-      series.loss_drivers,
-      columns={
-        "prev_week_end": _c("пред. неделя", "Конец предыдущей ok-недели"),
-        "week_end": _c("тек. неделя", "Конец текущей ok-недели"),
-        "driver_kind": _c(
-            "тип",
-            "new_incident (новый) или payment_update (Δ оплаты)",
-        ),
-        "incident_id": _c("incident", "Номер инцидента — ключ единицы ITT"),
-        "loss_ids": _c("LossID", "LossID внутри инцидента через «; »"),
-        "group": _c("group", "control или model после схлопывания Result"),
-        "filial": _c("filial", "Филиал (мода по убыткам инцидента)"),
-        "application_date": _c(
-            "дата заявл.",
-            "Мин. ДатаЗаявления по убыткам инцидента",
-        ),
-        "yult": _c(
-            "Yult",
-            "Yult инцидента на текущем срезе, ₽",
-            "paid + observed_PSR + NPV(remaining)",
-        ),
-        "paid_prev": _c(
-            "paid prev",
-            "Оплата на prev; пусто у new_incident",
-            "paid на срезе prev_week_end",
-        ),
-        "paid_cur": _c(
-            "paid cur",
-            "Оплата на текущем срезе, ₽",
-            "paid на срезе week_end",
-        ),
-        "delta_paid": _c(
-            "Δpaid",
-            "Изменение оплаты; пусто у new_incident",
-            "paid_cur − paid_prev",
-        ),
-        "estimated_itt_pull": _c(
-            "вклад ≈",
-            "Оценка вклада в Δ ITT, ₽ (без страт. по филиалам)",
-            "new: sign×(Yult−mean_group_prev)/(N_prev+1); "
-            "update: sign×Δpaid/N_cur; sign=+1 control, −1 model",
-        ),
-        "severity": _c(
-            "severity",
-            "Соглашение / претензия / ФУ / суд / OD / age",
-        ),
-      },
-      rows=[
-        "На пару недель: new_ids = cur∖prev и shared с |Δpaid|≥1.",
-        f"В топ: до {TOP_LOSS_DRIVERS_PER_KIND} new_incident и до "
-        f"{TOP_LOSS_DRIVERS_PER_KIND} payment_update по |estimated_itt_pull|.",
-      ],
-      formulas=[
-        "Пример new control Yult=400, mean_prev=100, N_prev=2: pull = +1×(400−100)/3 = +100",
-        "Пример payment_update model Δpaid=−60, N=2: pull = −1×(−60)/2 = +30",
-      ],
-      notes=[
-        "Приближение без стратификации; точный ITT — в главной таблице и блоке филиалов.",
-      ],
-    )}
+    {
+        _formula(
+            "Оценка вклада инцидента (диагностика, не точная декомпозиция)",
+            [
+                (
+                    "<b>sign</b> = +1 для control, −1 для model "
+                    "(потому что ITT = mean_control − mean_model)"
+                ),
+                (
+                    "<b>new_incident</b>: estimated_itt_pull = sign × "
+                    "(Yult − mean_group_prev) / (N_group_prev + 1)"
+                ),
+                (
+                    "<b>payment_update</b>: estimated_itt_pull = "
+                    "sign × Δpaid / N_group_cur, "
+                    "только если |Δpaid| ≥ 1 ₽"
+                ),
+                (
+                    "В топ: до {TOP_LOSS_DRIVERS_PER_KIND} new_incident и до "
+                    "{TOP_LOSS_DRIVERS_PER_KIND} payment_update "
+                    "с наибольшим |pull|"
+                ),
+            ],
+            "paid_prev / delta_paid пустые у new_incident: "
+            "на прошлой неделе инцидента ещё не было.",
+        )
+    }
+    {
+        _table(
+            series.loss_drivers,
+            columns={
+                "prev_week_end": _c(
+                    "пред. неделя", "Конец предыдущей ok-недели"
+                ),
+                "week_end": _c("тек. неделя", "Конец текущей ok-недели"),
+                "driver_kind": _c(
+                    "тип",
+                    "new_incident (новый) или payment_update (Δ оплаты)",
+                ),
+                "incident_id": _c(
+                    "incident", "Номер инцидента — ключ единицы ITT"
+                ),
+                "loss_ids": _c("LossID", "LossID внутри инцидента через «; »"),
+                "group": _c(
+                    "group", "control или model после схлопывания Result"
+                ),
+                "filial": _c("filial", "Филиал (мода по убыткам инцидента)"),
+                "application_date": _c(
+                    "дата заявл.",
+                    "Мин. ДатаЗаявления по убыткам инцидента",
+                ),
+                "yult": _c(
+                    "Yult",
+                    "Yult инцидента на текущем срезе, ₽",
+                    "paid + observed_PSR + NPV(remaining)",
+                ),
+                "paid_prev": _c(
+                    "paid prev",
+                    "Оплата на prev; пусто у new_incident",
+                    "paid на срезе prev_week_end",
+                ),
+                "paid_cur": _c(
+                    "paid cur",
+                    "Оплата на текущем срезе, ₽",
+                    "paid на срезе week_end",
+                ),
+                "delta_paid": _c(
+                    "Δpaid",
+                    "Изменение оплаты; пусто у new_incident",
+                    "paid_cur − paid_prev",
+                ),
+                "estimated_itt_pull": _c(
+                    "вклад ≈",
+                    "Оценка вклада в Δ ITT, ₽ (без страт. по филиалам)",
+                    "new: sign×(Yult−mean_group_prev)/(N_prev+1); "
+                    "update: sign×Δpaid/N_cur; sign=+1 control, −1 model",
+                ),
+                "severity": _c(
+                    "severity",
+                    "Соглашение / претензия / ФУ / суд / OD / age",
+                ),
+            },
+            rows=[
+                "На пару недель: new_ids = cur∖prev и shared с |Δpaid|≥1.",
+                (
+                    f"В топ: до {TOP_LOSS_DRIVERS_PER_KIND} new_incident и до "
+                    f"{
+                        TOP_LOSS_DRIVERS_PER_KIND
+                    } payment_update по |estimated_itt_pull|."
+                ),
+            ],
+            formulas=[
+                (
+                    "Пример new control Yult=400, mean_prev=100, N_prev=2: "
+                    "pull = +1×(400−100)/3 = +100"
+                ),
+                (
+                    "Пример payment_update model Δpaid=−60, N=2: "
+                    "pull = −1×(−60)/2 = +30"
+                ),
+            ],
+            notes=[
+                (
+                    "Приближение без стратификации; точный ITT — "
+                    "в главной таблице и блоке филиалов."
+                ),
+            ],
+        )
+    }
   </div>
   <h2>Топ филиалов по вкладу в Δ Yult</h2>
   <div class="card">
-    {_formula(
-        "Вклад филиала в стратифицированный ITT",
-        [
-            "<b>effect_f</b> = mean(Yult|control,f) − mean(Yult|model,f)",
-            "<b>w_f</b> = N<sub>f</sub> / Σ<sub>g</sub> N<sub>g</sub>  (N — все eligible инциденты филиала)",
-            "<b>contribution_f</b> = w_f × effect_f",
-            "<b>delta_contribution</b> = contribution_f(week) − contribution_f(prev)",
-        ],
-        "В топ — до 5 филиалов с наибольшим |delta_contribution| на пару недель.",
-    )}
-    {_table(
-      series.filial_deltas,
-      columns={
-        "prev_week_end": _c("пред. неделя", "Конец предыдущей ok-недели"),
-        "week_end": _c("тек. неделя", "Конец текущей ok-недели"),
-        "filial": _c("filial", "Филиал"),
-        "n_prev": _c("n prev", "N инцидентов филиала на prev"),
-        "n_cur": _c("n cur", "N инцидентов филиала на текущей"),
-        "effect_prev": _c(
-            "ITT_f prev",
-            "Локальный ITT Yult филиала на prev",
-            "mean(Yult|control,f,prev) − mean(Yult|model,f,prev)",
-        ),
-        "effect_cur": _c(
-            "ITT_f cur",
-            "Локальный ITT Yult филиала на текущей",
-            "mean(Yult|control,f,week) − mean(Yult|model,f,week)",
-        ),
-        "delta_contribution": _c(
-            "Δ вклад",
-            "Изменение вклада филиала в страт. ITT; «+» усилил экономию",
-            "w_f,week·effect_cur − w_f,prev·effect_prev",
-        ),
-      },
-      rows=[
-        "До 5 филиалов с наибольшим |delta_contribution| на пару ok-недель.",
-      ],
-      notes=[
-        "w_f = N_f / Σ_g N_g; сумма Δ вкладов близка к delta_yult "
-        "(с учётом появления/исчезновения филиалов).",
-      ],
-    )}
+    {
+        _formula(
+            "Вклад филиала в стратифицированный ITT",
+            [
+                "<b>effect_f</b> = mean(Yult|control,f) − mean(Yult|model,f)",
+                (
+                    "<b>w_f</b> = N<sub>f</sub> / "
+                    "Σ<sub>g</sub> N<sub>g</sub>  "
+                    "(N — все eligible инциденты филиала)"
+                ),
+                "<b>contribution_f</b> = w_f × effect_f",
+                (
+                    "<b>delta_contribution</b> = contribution_f(week) "
+                    "− contribution_f(prev)"
+                ),
+            ],
+            "В топ — до 5 филиалов с наибольшим |delta_contribution| "
+            "на пару недель.",
+        )
+    }
+    {
+        _table(
+            series.filial_deltas,
+            columns={
+                "prev_week_end": _c(
+                    "пред. неделя", "Конец предыдущей ok-недели"
+                ),
+                "week_end": _c("тек. неделя", "Конец текущей ok-недели"),
+                "filial": _c("filial", "Филиал"),
+                "n_prev": _c("n prev", "N инцидентов филиала на prev"),
+                "n_cur": _c("n cur", "N инцидентов филиала на текущей"),
+                "effect_prev": _c(
+                    "ITT_f prev",
+                    "Локальный ITT Yult филиала на prev",
+                    "mean(Yult|control,f,prev) − mean(Yult|model,f,prev)",
+                ),
+                "effect_cur": _c(
+                    "ITT_f cur",
+                    "Локальный ITT Yult филиала на текущей",
+                    "mean(Yult|control,f,week) − mean(Yult|model,f,week)",
+                ),
+                "delta_contribution": _c(
+                    "Δ вклад",
+                    "Изменение вклада филиала в страт. ITT; "
+                    "«+» усилил экономию",
+                    "w_f,week·effect_cur − w_f,prev·effect_prev",
+                ),
+            },
+            rows=[
+                (
+                    "До 5 филиалов с наибольшим |delta_contribution| "
+                    "на пару ok-недель."
+                ),
+            ],
+            notes=[
+                (
+                    "w_f = N_f / Σ_g N_g; сумма Δ вкладов близка к delta_yult "
+                    "(с учётом появления/исчезновения филиалов)."
+                ),
+            ],
+        )
+    }
   </div>
 </div>
 </body>
 </html>
-"""
+"""  # noqa: E501
 
 
 __all__ = [

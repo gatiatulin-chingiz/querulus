@@ -1,6 +1,6 @@
 """Боевые подключения к источникам Querulus monitoring.
 
-Два разных контура (не путать с Motor.agrafana — туда пишем метрики через write_sql):
+Два источника; метрики пишутся отдельно в Motor.agrafana через write_sql:
 
 1) OISUU (MSSQL) — Airflow Connection ``OISUU-DB-BIZ_monitoring``
    → env ``database_host`` / ``database_user_*``
@@ -13,17 +13,15 @@
 Паттерн как в archive MONITORING_BUU + spr_minimization oracle_utils.
 Разворот JSON — как в archive/save_logs_for_DataDrift_*.ipynb.
 """
+
 from __future__ import annotations
 
 import json
 import re
 from typing import Any
-from urllib.parse import quote_plus
 
 import pandas as pd
 import pyodbc
-from sqlalchemy import create_engine
-from sqlalchemy.engine import Engine
 
 from pipeline.settings import Settings
 
@@ -32,9 +30,7 @@ from pipeline.settings import Settings
 # ("[1]", "[1.0]" или Python-list [1]). Для DataDrift нужны настоящие числа.
 # Регулярка матчит ТОЛЬКО строку вида "[число]" целиком.
 # ---------------------------------------------------------------------------
-_LIST_NUM_RE = re.compile(
-    r"^\s*\[\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\]\s*$"
-)
+_LIST_NUM_RE = re.compile(r"^\s*\[\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\]\s*$")
 
 # Маршруты (system_from / system_to) — в ``_DRIFT_ROUTES`` (datadrift.py).
 
@@ -72,7 +68,8 @@ def connect_oisuu(settings: Settings):
     """
     if not settings.oisuu_user or not settings.oisuu_password:
         raise ValueError(
-            "OISUU credentials missing: set database_user_name / database_user_pass "
+            "OISUU credentials missing: "
+            "set database_user_name / database_user_pass "
             "(Airflow Connection OISUU-DB-BIZ_monitoring)"
         )
     driver = _odbc_driver()
@@ -84,27 +81,6 @@ def connect_oisuu(settings: Settings):
         f"PWD={settings.oisuu_password};"
         f"Database={settings.oisuu_database};"
     )
-
-
-def oisuu_sqlalchemy_url(settings: Settings) -> str:
-    """SQLAlchemy URL на OISUU (редко нужен; большинство читает через pyodbc)."""
-    if not settings.oisuu_user or not settings.oisuu_password:
-        raise ValueError("OISUU credentials missing")
-    driver = _odbc_driver()
-    odbc = (
-        f"DRIVER={{{driver}}};"
-        f"SERVER={settings.oisuu_host},{settings.oisuu_port};"
-        f"DATABASE={settings.oisuu_database};"
-        f"UID={settings.oisuu_user};PWD={settings.oisuu_password};"
-        "TrustServerCertificate=yes;"
-    )
-    # quote_plus — спецсимволы пароля/драйвера в URL
-    return "mssql+pyodbc:///?odbc_connect=" + quote_plus(odbc)
-
-
-def get_oisuu_engine(settings: Settings) -> Engine:
-    """Engine на OISUU (если нужен pandas/SQLAlchemy вместо сырого pyodbc)."""
-    return create_engine(oisuu_sqlalchemy_url(settings), future=True)
 
 
 # =============================================================================
@@ -160,7 +136,11 @@ def get_uu_json_log_table(conn) -> str:
         owners = [str(r[0]).upper() for r in cur.fetchall()]
     finally:
         cur.close()
-    name = f"{owners[0].lower()}.spr_uu_json_log" if owners else "rtdm.spr_uu_json_log"
+    name = (
+        f"{owners[0].lower()}.spr_uu_json_log"
+        if owners
+        else "rtdm.spr_uu_json_log"
+    )
     get_uu_json_log_table._cached = name
     return name
 
@@ -188,7 +168,7 @@ def query_spr_uu_json_log(
 ) -> pd.DataFrame:
     """SELECT из spr_uu_json_log по маршруту (system_from / system_to).
 
-    Bind-параметры Oracle (:name). Колонки приводим к lower — Oracle отдаёт UPPER.
+    Oracle binds (:name); UPPER-колонки приводим к lower.
     """
     query = f"""
         SELECT *
@@ -232,55 +212,13 @@ def _coerce_singleton_list_number(v: Any) -> Any:
     return v
 
 
-def _parse_json_cell(x: Any) -> Any:
-    """Ячейка JSON_FILE → dict для ``pd.json_normalize``.
-
-    В логах встречается dict, list[dict], битая строка, пустота.
-    Берём первый dict из list; скаляры/прочие list кладём в служебные ключи.
-    """
-    if x is None or (isinstance(x, float) and pd.isna(x)):
-        return None
-    if isinstance(x, (dict, list)):
-        obj = x
-    else:
-        s = str(x).strip()
-        if not s or s.lower() in {"nan", "none", "null"}:
-            return None
-        try:
-            obj = json.loads(s)
-        except json.JSONDecodeError:
-            return None
-    if isinstance(obj, list):
-        if not obj:
-            return None
-        # Типичный кейс: массив из одного объекта с фичами
-        if isinstance(obj[0], dict):
-            return obj[0]
-        return {"_list": obj}
-    if isinstance(obj, dict):
-        return obj
-    return {"_value": obj}
-
-
-def expand_json_column(df: pd.DataFrame, col: str) -> pd.DataFrame:
-    """Разворот колонки JSON → wide-фичи (как save_logs_for_DataDrift_*.ipynb).
-
-    Исходную JSON-колонку убираем; нормализованные поля конкатеним слева направо.
-    """
-    if col not in df.columns:
-        raise KeyError(f"column {col!r} not in frame: {list(df.columns)}")
-    parsed = df[col].map(_parse_json_cell)
-    expanded = pd.json_normalize(parsed)
-    # applymap: на каждой ячейке снять singleton-list числа
-    expanded = expanded.applymap(_coerce_singleton_list_number)
-    return pd.concat([df.drop(columns=[col]), expanded], axis=1)
-
-
 def _resolve_json_col(df: pd.DataFrame, json_col: str | None) -> str:
     """Имя колонки JSON в логе (lower от Oracle / UPPER из файла)."""
     if json_col is not None:
         if json_col not in df.columns:
-            raise KeyError(f"column {json_col!r} not in frame: {list(df.columns)}")
+            raise KeyError(
+                f"column {json_col!r} not in frame: {list(df.columns)}"
+            )
         return json_col
     for name in ("json_file", "JSON_FILE"):
         if name in df.columns:
@@ -426,7 +364,7 @@ def expand_querulus_model_output(
     stem: str = "",
     json_col: str | None = None,
 ) -> pd.DataFrame:
-    """Разворот ответов модели: wide-фичи из ``df.output`` / ``df.output_outboxml``.
+    """Wide-фичи ответа из df.output / df.output_outboxml.
 
     Строки без output для выбранного slot отбрасываются.
     """
@@ -437,9 +375,7 @@ def expand_querulus_model_output(
         elif "JSON_FILE" in df.columns:
             col = "JSON_FILE"
         else:
-            raise KeyError(
-                f"JSON_FILE not in frame: {list(df.columns)[:20]}"
-            )
+            raise KeyError(f"JSON_FILE not in frame: {list(df.columns)[:20]}")
     if col not in df.columns:
         raise KeyError(f"column {col!r} not in frame: {list(df.columns)}")
 

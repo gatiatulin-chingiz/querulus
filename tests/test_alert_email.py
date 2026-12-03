@@ -1,0 +1,323 @@
+"""Regression tests for the drift digest; SMTP and SQL are mocked only."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from email import policy
+from email.parser import Parser
+from pathlib import Path
+from unittest import mock
+
+import pandas as pd
+
+MONITORING_ROOT = Path(__file__).resolve().parents[1] / "monitoring"
+if str(MONITORING_ROOT) not in sys.path:
+    sys.path.insert(0, str(MONITORING_ROOT))
+
+from pipeline import alert_email  # noqa: E402 — monitoring path bootstrap
+
+
+class AlertEmailTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config = alert_email._EmailEnvConfig(
+            email_smtp_server="smtp.example.invalid",
+            email_port=2525,
+            email_sender="sender@example.invalid",
+            email_login="test-login",
+            email_pass="test-password",
+            email_receivers=[
+                "first@example.invalid",
+                "second@example.invalid",
+            ],
+            results_path=self.tmp.name,
+        )
+        self.mail = alert_email.QuerulusDriftAlertMail(self.config)
+        self.html_path = Path(self.tmp.name) / "email.html"
+        smtp_patch = mock.patch.object(alert_email.smtplib, "SMTP")
+        self.smtp = smtp_patch.start()
+        self.addCleanup(smtp_patch.stop)
+        engine_patch = mock.patch.object(
+            alert_email,
+            "get_engine",
+            side_effect=AssertionError("Real database access is disabled"),
+        )
+        self.engine = engine_patch.start()
+        self.addCleanup(engine_patch.stop)
+
+    def _dry_html(self, drift):
+        self.mail.send_report(drift, psi_threshold=0.2, dry_run=True)
+        return self.html_path.read_text(encoding="utf-8")
+
+    def test_empty_drift_reports_missing_metrics(self):
+        for drift in (
+            None,
+            pd.DataFrame(),
+            pd.DataFrame({"col": ["feature"]}),
+        ):
+            with self.subTest(drift=drift):
+                html = self._dry_html(drift)
+                self.assertIn("метрики датадрифта отсутствуют", html)
+                self.assertNotIn("признаков с PSI выше порога нет", html)
+                self.assertNotIn("<table", html)
+        self.smtp.assert_not_called()
+
+    def test_no_threshold_exceedances_has_distinct_message(self):
+        html = self._dry_html(pd.DataFrame({"PSI": [0.1, 0.2]}))
+        self.assertIn("признаков с PSI выше порога нет", html)
+        self.assertNotIn("метрики датадрифта отсутствуют", html)
+        self.assertNotIn("<table", html)
+        self.smtp.assert_not_called()
+
+    def test_prepare_preserves_threshold_sorting_columns_and_labels(self):
+        drift = pd.DataFrame(
+            {
+                "model_name": ["querulus"] * 5,
+                "date": ["2026-06-01"] * 5,
+                "track": ["cf"] * 5,
+                "col": ["low", "boundary", "medium", "high", "invalid"],
+                "PSI": ["0.1", "0.2", "0.3", "0.9", "invalid"],
+                "KL": [0.01] * 5,
+                "NaN_train": [0.02] * 5,
+                "NaN_test": [0.03] * 5,
+                "mode_train": ["a"] * 5,
+                "mode_test": ["b"] * 5,
+                "mean_train": [1.0] * 5,
+                "mean_test": [2.0] * 5,
+                "ignored": ["extra"] * 5,
+            }
+        )
+        drift = drift[drift.columns[::-1]]
+        original = drift.copy(deep=True)
+        table = self.mail._prepare_drift_df(drift, psi_threshold=0.2)
+        self.assertEqual(table["col"].tolist(), ["high", "medium"])
+        self.assertEqual(table["PSI"].tolist(), [0.9, 0.3])
+        self.assertEqual(
+            table.columns.tolist(),
+            [
+                "model_name",
+                "date",
+                "track",
+                "col",
+                "PSI",
+                "KL",
+                "NaN_dataset",
+                "NaN_prod",
+                "mode_dataset",
+                "mode_prod",
+                "mean_dataset",
+                "mean_prod",
+            ],
+        )
+        self.assertEqual(table["mode_dataset"].tolist(), ["a", "a"])
+        self.assertEqual(table["mode_prod"].tolist(), ["b", "b"])
+        pd.testing.assert_frame_equal(drift, original)
+
+    def test_prepare_handles_missing_and_non_numeric_psi(self):
+        for drift in (
+            None,
+            pd.DataFrame(),
+            pd.DataFrame({"col": ["feature"]}),
+            pd.DataFrame({"PSI": [None, "invalid", 0.2]}),
+        ):
+            with self.subTest(drift=drift):
+                table = self.mail._prepare_drift_df(drift, psi_threshold=0.2)
+                self.assertTrue(table.empty)
+
+    def test_dry_run_writes_utf8_and_escapes_date_and_table_text(self):
+        run_date = "<script>alert(\"date\")</script> & 'run'"
+        cell_text = "<b>фича & текст</b>"
+        html = self._dry_html(
+            pd.DataFrame(
+                {"date": [run_date], "col": [cell_text], "PSI": [0.5]}
+            )
+        )
+        self.assertIn("Еженедельный отчёт", html)
+        self.assertIn('meta charset="utf-8"', html)
+        self.assertIn(
+            "&lt;script&gt;alert(&quot;date&quot;)&lt;/script&gt;", html
+        )
+        self.assertIn("&amp; &#x27;run&#x27;", html)
+        self.assertIn("&lt;b&gt;фича &amp; текст&lt;/b&gt;", html)
+        self.assertNotIn("<script>", html)
+        self.assertNotIn(cell_text, html)
+        self.assertIn("PSI &gt; 0.2", html)
+        self.assertIn("<table", html)
+        self.assertTrue(html.endswith("</body></html>"))
+        self.assertIn(
+            "Еженедельный отчёт".encode(), self.html_path.read_bytes()
+        )
+        self.smtp.assert_not_called()
+        self.engine.assert_not_called()
+
+    def test_repeated_dry_runs_do_not_accumulate_body(self):
+        drift = pd.DataFrame({"col": ["previous-feature"], "PSI": [0.5]})
+        first = self._dry_html(drift)
+        self.assertEqual(self._dry_html(drift), first)
+        html = self._dry_html(pd.DataFrame())
+        self.assertNotIn("previous-feature", html)
+        self.assertEqual(html.count("Еженедельный отчёт"), 1)
+        self.assertEqual(html.count("С уважением"), 1)
+        self.assertEqual(html.count("<html>"), 1)
+        self.smtp.assert_not_called()
+
+    def test_smtp_is_mocked_and_each_send_has_fresh_mime_body(self):
+        drift = pd.DataFrame({"col": ["фича"], "PSI": [0.5]})
+        expected_html = self._dry_html(drift)
+        server = self.smtp.return_value.__enter__.return_value
+        with mock.patch.object(
+            alert_email.ssl,
+            "_create_unverified_context",
+            return_value=mock.sentinel.tls_context,
+        ) as tls_context:
+            for _ in range(2):
+                self.mail.send_report(drift, psi_threshold=0.2)
+        self.assertEqual(tls_context.call_count, 2)
+        self.assertEqual(
+            self.smtp.call_args_list,
+            [mock.call(host=self.config.email_smtp_server, port=2525)] * 2,
+        )
+        self.assertEqual(
+            server.starttls.call_args_list,
+            [mock.call(context=mock.sentinel.tls_context)] * 2,
+        )
+        self.assertEqual(
+            server.login.call_args_list,
+            [mock.call("test-login", "test-password")] * 2,
+        )
+        self.assertEqual(server.sendmail.call_count, 2)
+        for call in server.sendmail.call_args_list:
+            sender, receivers, raw = call.args
+            self.assertEqual(sender, self.config.email_sender)
+            self.assertEqual(receivers, self.config.email_receivers)
+            msg = Parser(policy=policy.default).parsestr(raw)
+            self.assertEqual(msg["Subject"], "Querulus Monitoring (weekly)")
+            self.assertEqual(msg["From"], self.config.email_sender)
+            self.assertEqual(
+                dict(msg.raw_items())["To"],
+                "; ".join(self.config.email_receivers),
+            )
+            for header in ("Subject", "From", "To"):
+                self.assertEqual(len(msg.get_all(header)), 1)
+            parts = list(msg.iter_parts())
+            self.assertEqual(len(parts), 1)
+            self.assertEqual(parts[0].get_content_type(), "text/html")
+            self.assertEqual(parts[0].get_content_charset(), "utf-8")
+            html = parts[0].get_payload(decode=True).decode("utf-8")
+            self.assertEqual(html, expected_html)
+            self.assertEqual(html.count("С уважением"), 1)
+        self.assertEqual(self._dry_html(drift), expected_html)
+        self.engine.assert_not_called()
+
+    def test_main_loads_settings_once_before_reading_dry_run(self):
+        settings = mock.Mock(
+            spec=alert_email.Settings,
+            email_receivers=("recipient@example.invalid",),
+            psi_threshold=0.2,
+        )
+
+        def load_from_dotenv():
+            os.environ["ALERT_DRY_RUN"] = "yes"
+            os.environ["ALERT_RESULTS_DIR"] = self.tmp.name
+            return settings
+
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(
+                alert_email, "load_settings", side_effect=load_from_dotenv
+            ) as load,
+            mock.patch.object(
+                alert_email, "_fetch_latest_drift", return_value=pd.DataFrame()
+            ) as fetch,
+            mock.patch.object(
+                alert_email,
+                "_load_email_config",
+                wraps=alert_email._load_email_config,
+            ) as config,
+        ):
+            self.assertEqual(alert_email.main(), 0)
+        load.assert_called_once_with()
+        fetch.assert_called_once_with(settings)
+        config.assert_called_once_with(settings)
+        self.assertIn(
+            "метрики датадрифта отсутствуют",
+            self.html_path.read_text(encoding="utf-8"),
+        )
+        self.smtp.assert_not_called()
+        self.engine.assert_not_called()
+
+    def test_fetch_uses_supplied_settings_and_mocked_sql(self):
+        settings = mock.Mock(
+            spec=alert_email.Settings,
+            grafana_sqlalchemy_url="mocked-db-url",
+            schema="agrafana",
+            table_drift="Querulus_DataDrift",
+        )
+        drift = pd.DataFrame({"date": ["2026-06-01"], "PSI": [0.5]})
+        engine = mock.MagicMock()
+        conn = engine.connect.return_value.__enter__.return_value
+        self.engine.side_effect = None
+        self.engine.return_value = engine
+        with (
+            mock.patch.object(
+                alert_email,
+                "load_settings",
+                side_effect=AssertionError("Settings must not be reloaded"),
+            ) as load,
+            mock.patch.object(
+                alert_email.pd, "read_sql", return_value=drift
+            ) as read,
+        ):
+            result = alert_email._fetch_latest_drift(settings)
+        self.assertIs(result, drift)
+        load.assert_not_called()
+        self.engine.assert_called_once_with("mocked-db-url")
+        engine.connect.assert_called_once_with()
+        read.assert_called_once()
+        sql, actual_conn = read.call_args.args
+        self.assertIs(actual_conn, conn)
+        self.assertEqual(str(sql).count("[agrafana].[Querulus_DataDrift]"), 2)
+        self.assertIn("SELECT MAX([date])", str(sql))
+
+    def test_config_keeps_credential_validation_and_smtp_defaults(self):
+        settings = mock.Mock(
+            spec=alert_email.Settings,
+            email_receivers=("recipient@example.invalid",),
+        )
+        with (
+            mock.patch.dict(
+                os.environ, {"ALERT_RESULTS_DIR": self.tmp.name}, clear=True
+            ),
+            mock.patch.object(
+                alert_email,
+                "load_settings",
+                side_effect=AssertionError("Settings must not be reloaded"),
+            ) as load,
+        ):
+            with self.assertRaisesRegex(
+                ValueError, "Set EMAIL_LOGIN and EMAIL_PASSWORD"
+            ):
+                alert_email._load_email_config(settings)
+            os.environ["ALERT_DRY_RUN"] = "1"
+            config = alert_email._load_email_config(settings)
+            self.assertEqual(config.email_smtp_server, "internalsmtp.vsk.ru")
+            self.assertEqual(config.email_port, 2525)
+            self.assertEqual(
+                config.email_sender, "artificial.intelligence@vsk.ru"
+            )
+            self.assertEqual(
+                config.email_receivers, ["recipient@example.invalid"]
+            )
+            self.assertEqual(config.results_path, self.tmp.name)
+            settings.email_receivers = ()
+            with self.assertRaisesRegex(ValueError, "email_receivers empty"):
+                alert_email._load_email_config(settings)
+        load.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

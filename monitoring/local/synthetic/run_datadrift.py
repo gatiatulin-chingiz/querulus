@@ -1,4 +1,5 @@
-"""Local-only: synthetic train/prod features → pipeline datadrift + Motor write."""
+"""Local-only: synthetic features → pipeline datadrift + Motor write."""
+
 from __future__ import annotations
 
 import logging
@@ -13,9 +14,12 @@ _MONITORING = _SYNTH.parents[1]
 if str(_MONITORING) not in sys.path:
     sys.path.insert(0, str(_MONITORING))
 
-from pipeline.settings import load_settings
-from pipeline.datadrift import META_COLS, compute_datadrift_by_meta
-from pipeline.write_sql import get_engine, write_append_guarded
+from pipeline.datadrift import (  # noqa: E402
+    META_COLS,
+    compute_datadrift_by_meta,
+)
+from pipeline.settings import load_settings  # noqa: E402
+from pipeline.write_sql import get_engine, write_append_guarded  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger("local.datadrift")
@@ -25,16 +29,18 @@ def _read_features(data_dir: Path, stem: str) -> pd.DataFrame:
     for suffix in (".parquet", ".csv"):
         path = data_dir / f"{stem}{suffix}"
         if path.is_file():
-            return pd.read_csv(path) if path.suffix == ".csv" else pd.read_parquet(path)
+            return (
+                pd.read_csv(path)
+                if path.suffix == ".csv"
+                else pd.read_parquet(path)
+            )
     raise FileNotFoundError(
         f"Synthetic {stem} not found under {data_dir}. Run generate.py"
     )
 
 
 def main() -> int:
-    data_dir = Path(
-        os.environ.get("SYNTHETIC_DATA_DIR", str(_SYNTH / "data"))
-    )
+    data_dir = Path(os.environ.get("SYNTHETIC_DATA_DIR", str(_SYNTH / "data")))
     settings = load_settings()
     train = _read_features(data_dir, "train_features")
     prod = _read_features(data_dir, "prod_features")

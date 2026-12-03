@@ -1,4 +1,4 @@
-"""PSI/KL/JS и статистики дрейфа — собственный расчёт вместо ``outboxml.datadrift``.
+"""PSI/KL/JS и статистики дрейфа: независимый расчёт.
 
 Почему свой модуль (найдено аудитом 2026-12-01):
 
@@ -17,6 +17,7 @@
 prod-строках даёт PSI из одних пустых бинов); вероятности сглаживаются
 (α=0.5), поэтому суммы = 1, а KL/JS конечны и JS ≤ ln2.
 """
+
 from __future__ import annotations
 
 import logging
@@ -60,7 +61,9 @@ def _canonical_label(value: Any) -> Any:
     if isinstance(value, pd.Interval):
         left = "[" if value.closed in ("left", "both") else "("
         right = "]" if value.closed in ("right", "both") else ")"
-        return f"{left}{_fmt_edge(value.left)}, {_fmt_edge(value.right)}{right}"
+        return (
+            f"{left}{_fmt_edge(value.left)}, {_fmt_edge(value.right)}{right}"
+        )
     if isinstance(value, str):
         match = _INTERVAL_RE.match(value)
         if match:
@@ -83,7 +86,7 @@ def _label_series(series: pd.Series) -> pd.Series:
 
 
 def _looks_numeric(series: pd.Series) -> bool:
-    """object-колонка из чисел (после JSON-разворота) — числовая, не категория."""
+    """Числа в object-колонке после JSON-разворота — не категории."""
     if pd.api.types.is_numeric_dtype(series.dtype):
         return True
     values = series.dropna()
@@ -125,7 +128,9 @@ def _effective_bins(train: pd.Series, prod: pd.Series, n_bins: int) -> int:
     return int(min(n_bins, max(_MIN_BINS, smaller // _SAMPLES_PER_BIN)))
 
 
-def _cat_shares(train: pd.Series, prod: pd.Series) -> tuple[np.ndarray, np.ndarray]:
+def _cat_shares(
+    train: pd.Series, prod: pd.Series
+) -> tuple[np.ndarray, np.ndarray]:
     """Доли значений по объединению категорий train∪prod (NaN — метка)."""
     tr = _label_series(train)
     pr = _label_series(prod)
@@ -136,11 +141,14 @@ def _cat_shares(train: pd.Series, prod: pd.Series) -> tuple[np.ndarray, np.ndarr
 
 
 def _numeric_edges(train: pd.Series, n_bins: int) -> np.ndarray:
-    """Квантильные рёбра train; крайние — ±inf (prod вне диапазона не теряется)."""
+    """Квантили train с ±inf: prod вне диапазона не теряется."""
     values = pd.to_numeric(train, errors="coerce").dropna()
     values = values[np.isfinite(values)].to_numpy(dtype=float)
-    if values.size < 2 or np.unique(values).size < 2 or n_bins < 1:
+    if values.size == 0 or n_bins < 1:
         return np.array([-np.inf, np.inf])
+    if np.unique(values).size == 1:
+        value = values[0]
+        return np.unique([-np.inf, value, np.nextafter(value, np.inf), np.inf])
     quantiles = np.linspace(0.0, 1.0, n_bins + 1)
     edges = np.unique(np.quantile(values, quantiles))
     edges[0] = -np.inf
@@ -189,7 +197,9 @@ def js(p: np.ndarray, q: np.ndarray) -> float:
     p = p / p.sum()
     q = q / q.sum()
     m = (p + q) / 2.0
-    return float(0.5 * np.sum(p * np.log(p / m)) + 0.5 * np.sum(q * np.log(q / m)))
+    return float(
+        0.5 * np.sum(p * np.log(p / m)) + 0.5 * np.sum(q * np.log(q / m))
+    )
 
 
 # =============================================================================
@@ -218,11 +228,13 @@ def compute_metrics(
         train = x_train[col]
         prod = x_prod[col]
         if isinstance(train, pd.DataFrame) or isinstance(prod, pd.DataFrame):
-            logger.error("drift metrics skipped duplicate column || col=%s", col)
+            logger.error(
+                "drift metrics skipped duplicate column || col=%s", col
+            )
             continue
-        categorical = _is_categorical(train, str(col) in cat_set) or _is_categorical(
-            prod, str(col) in cat_set
-        )
+        categorical = _is_categorical(
+            train, str(col) in cat_set
+        ) or _is_categorical(prod, str(col) in cat_set)
         types[col] = "CATEGORICAL" if categorical else "NUMERICAL"
         try:
             if categorical:
@@ -234,7 +246,9 @@ def compute_metrics(
                 p = _numeric_shares(train, edges)
                 q = _numeric_shares(prod, edges)
             rows.append((col, psi(p, q), kl(p, q), js(p, q)))
-        except Exception as exc:  # как review(): колонка пропускается, расчёт живёт
+        except (
+            Exception
+        ) as exc:  # как review(): колонка пропускается, расчёт живёт
             logger.error("drift metrics failed || col=%s || %s", col, exc)
     return pd.DataFrame(rows, columns=["col", "PSI", "KL", "JS"]), types
 
@@ -245,7 +259,7 @@ def compute_metrics(
 
 
 def _py_scalar(value: Any) -> Any:
-    """numpy-скаляр → Python (numpy 2 печатает ``np.float32(0.9)`` в отчёте)."""
+    """numpy-скаляр → Python без ``np.float32(0.9)`` в отчёте."""
     if isinstance(value, np.generic):
         value = value.item()
     if isinstance(value, float):

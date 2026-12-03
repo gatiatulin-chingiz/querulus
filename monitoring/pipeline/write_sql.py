@@ -1,13 +1,14 @@
 """Запись датафреймов мониторинга в Motor.agrafana (MSSQL).
 
 При первом запуске ``ensure_monitoring_tables`` создаёт только таблицы
-(IF NOT EXISTS). БД Motor и schema agrafana не трогаем — они уже есть на контуре.
+(IF NOT EXISTS). БД Motor и schema agrafana уже существуют на контуре.
 Дальше только INSERT новых ключей (``write_append_guarded``).
 ALTER / DROP не делаем: недостающие колонки — вручную или пересоздать таблицу.
 
 Таблицы:
   Querulus_errors, Querulus_DataDrift, Querulus_FinEffect.
 """
+
 from __future__ import annotations
 
 import logging
@@ -23,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 def get_engine(url: str) -> Engine:
-    """SQLAlchemy engine (mssql+pyodbc). fast_executemany — быстрее bulk insert."""
+    """MSSQL engine с fast_executemany для bulk insert."""
     return create_engine(url, fast_executemany=True)
 
 
@@ -32,7 +33,9 @@ def _mssql_dtypes(df: pd.DataFrame) -> dict[str, NVARCHAR]:
     out: dict[str, NVARCHAR] = {}
     for col in df.columns:
         series = df[col]
-        if pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series):
+        if pd.api.types.is_object_dtype(
+            series
+        ) or pd.api.types.is_string_dtype(series):
             out[str(col)] = NVARCHAR(None)
     return out
 
@@ -43,7 +46,7 @@ def _quote_ident(name: str) -> str:
 
 
 def _ddl_statements(schema: str = SCHEMA) -> list[str]:
-    """Только CREATE TABLE IF NOT EXISTS (MSSQL). Без CREATE DATABASE / SCHEMA."""
+    """CREATE TABLE IF NOT EXISTS; без CREATE DATABASE / SCHEMA."""
     s = _quote_ident(schema)
     t_err = _quote_ident(TABLE_ERRORS)
     t_drift = _quote_ident(TABLE_DRIFT)
@@ -141,7 +144,7 @@ def ensure_monitoring_tables(
     *,
     schema: str = SCHEMA,
 ) -> None:
-    """Создать 3 таблицы, если их ещё нет (без ALTER / без CREATE DATABASE|SCHEMA)."""
+    """Создать отсутствующие таблицы без изменения БД и схемы."""
     with engine.begin() as conn:
         for stmt in _ddl_statements(schema):
             conn.execute(text(stmt))
@@ -154,19 +157,23 @@ def ensure_monitoring_tables(
     )
 
 
-def _require_existing_table(engine: Engine, schema: str, table: str) -> list[str]:
+def _require_existing_table(
+    engine: Engine, schema: str, table: str
+) -> list[str]:
     """Таблица должна существовать. Возвращает список колонок."""
     insp = inspect(engine)
     if not insp.has_table(table, schema=schema):
         raise RuntimeError(
-            f"Table [{schema}].[{table}] does not exist after ensure_monitoring_tables. "
+            f"Table [{schema}].[{table}] does not exist. "
             "Check Motor permissions (CREATE TABLE on schema agrafana)."
         )
     return [c["name"] for c in insp.get_columns(table, schema=schema)]
 
 
-def _align_to_table(df: pd.DataFrame, table_cols: list[str], *, schema: str, table: str) -> pd.DataFrame:
-    """Оставить только колонки, которые есть в таблице. Лишние в df — отбросить (не ALTER)."""
+def _align_to_table(
+    df: pd.DataFrame, table_cols: list[str], *, schema: str, table: str
+) -> pd.DataFrame:
+    """Отбросить колонки, которых нет в таблице, без ALTER."""
     extra = [c for c in df.columns if c not in table_cols]
     if extra:
         logger.warning(
@@ -179,45 +186,6 @@ def _align_to_table(df: pd.DataFrame, table_cols: list[str], *, schema: str, tab
     if df.empty and len(df.columns) == 0:
         raise ValueError(f"No overlapping columns with {schema}.{table}")
     return df
-
-
-def write_replace(
-    df: pd.DataFrame,
-    *,
-    engine: Engine,
-    table: str,
-    schema: str,
-) -> int:
-    """Заменить *данные* в таблице: DELETE всех строк → INSERT df.
-
-    При отсутствии таблицы — сначала ensure_monitoring_tables.
-    """
-    ensure_monitoring_tables(engine, schema=schema)
-    table_cols = _require_existing_table(engine, schema, table)
-    if df.empty:
-        logger.info("Empty frame — clearing %s.%s via DELETE", schema, table)
-    else:
-        df = _align_to_table(df, table_cols, schema=schema, table=table)
-
-    safe_schema = _quote_ident(schema)
-    safe_table = _quote_ident(table)
-    with engine.begin() as conn:
-        conn.execute(text(f"DELETE FROM [{safe_schema}].[{safe_table}]"))
-
-    if df.empty:
-        logger.info("Cleared %s.%s (0 rows to insert)", schema, table)
-        return 0
-
-    df.to_sql(
-        table,
-        con=engine,
-        schema=schema,
-        if_exists="append",
-        index=False,
-        dtype=_mssql_dtypes(df),
-    )
-    logger.info("Wrote %s rows to %s.%s (delete+insert)", len(df), schema, table)
-    return len(df)
 
 
 def write_append_guarded(
@@ -250,20 +218,21 @@ def write_append_guarded(
                 "add it outside the pipeline (no ALTER here)"
             )
 
-    # SELECT вместо pd.read_sql_table: рефлексия падает на несовпадении регистра
-    # имени (в старых контурах таблица осталась как querulus_DataDrift после
-    # переименования; MSSQL-коллация регистронезависима, reflection — нет).
+    # MSSQL игнорирует регистр имён, но рефлексия pd.read_sql_table — нет.
     cols = ", ".join(f"[{_quote_ident(c)}]" for c in guard_cols)
     existing = pd.read_sql(
-        text(f"SELECT {cols} FROM [{_quote_ident(schema)}].[{_quote_ident(table)}]"),
+        text(
+            f"SELECT {cols} FROM "
+            f"[{_quote_ident(schema)}].[{_quote_ident(table)}]"
+        ),
         con=engine,
     )
     if existing.empty:
         to_write = df
     else:
-        key_new = df[guard_cols].astype(str).agg("|".join, axis=1)
-        key_old = existing[guard_cols].astype(str).agg("|".join, axis=1)
-        to_write = df.loc[~key_new.isin(set(key_old))]
+        key_new = pd.MultiIndex.from_frame(df[guard_cols].astype(str))
+        key_old = pd.MultiIndex.from_frame(existing[guard_cols].astype(str))
+        to_write = df.loc[~key_new.isin(key_old)]
 
     if to_write.empty:
         logger.info(
@@ -279,5 +248,7 @@ def write_append_guarded(
         index=False,
         dtype=_mssql_dtypes(to_write),
     )
-    logger.info("Wrote %s new rows to %s.%s (append)", len(to_write), schema, table)
+    logger.info(
+        "Wrote %s new rows to %s.%s (append)", len(to_write), schema, table
+    )
     return len(to_write)

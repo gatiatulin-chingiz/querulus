@@ -2,8 +2,8 @@
 
 Сборка runtime-настроек из env — ``pipeline.settings.load_settings``.
 """
-from __future__ import annotations
 
+from __future__ import annotations
 
 SCHEMA = "agrafana"
 TABLE_ERRORS = "Querulus_errors"
@@ -90,6 +90,4 @@ DEFAULT_DRIFT_ENGINE = "mldataworker"
 DEFAULT_ERRORS_LOOKBACK_DAYS = 14
 DEFAULT_ERRORS_MODEL_KINDS: tuple[str, ...] = ("Сутяжность",)
 
-DEFAULT_EMAIL_RECEIVERS = (
-    "Gatyatulin@vsk.ru",
-)
+DEFAULT_EMAIL_RECEIVERS = ("Gatyatulin@vsk.ru",)

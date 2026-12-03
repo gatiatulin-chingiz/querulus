@@ -17,14 +17,17 @@ Synthetic: ``QUERULUS_USE_SYNTHETIC=1`` → local/synthetic/run_*.py
              →  fin_effect
 
   prepare          — clone + venv + test (ранний fail без записи в Motor)
-  errors/…         — снова clone + venv + make <этап> (диск между pod не шарится)
+  errors/…         — снова clone + venv + make <этап>
+                     (диск между pod не шарится)
   is_monday_alert  — ShortCircuit на scheduler (без pod)
   alert_email      — clone + venv + make alert_email
 """
+
 from __future__ import annotations
 
 import datetime
 import os
+import shlex
 
 from airflow import DAG
 from airflow.hooks.base import BaseHook
@@ -33,7 +36,8 @@ from airflow.operators.python import ShortCircuitOperator
 
 tags = ["BUU_projects", "querulus", "monitoring"]
 task_name = "querulus_monitoring"
-# True → после prepare pod спит 1ч (можно зайти kubectl exec и посмотреть файлы)
+# True → после prepare pod спит 1ч
+# (можно зайти kubectl exec и посмотреть файлы)
 DEBUG = False
 # True → alert_email в любой день (без Airflow Variable / env на scheduler).
 # После проверки верни False — иначе письмо будет каждый daily run.
@@ -46,11 +50,13 @@ git_path = Variable.get(
 )
 git_folder = "querulus_monitoring"
 
-# Как MONITORING_BUU: workdir в /tmp внутри pod (не PVC). Между тасками не шарится.
+# Как MONITORING_BUU: workdir в /tmp внутри pod (не PVC).
+# Между тасками не шарится.
 _work_root = f"/tmp/schedule/{task_name}"
-_work_dir = f"{_work_root}/{git_folder}"
 
-dag_schedule_interval = "0 9 * * *"  # ежедневно 09:00; письмо — только в понедельник
+dag_schedule_interval = (
+    "0 9 * * *"  # ежедневно 09:00; письмо — только в понедельник
+)
 
 default_args = {
     "owner": "querulus",
@@ -88,27 +94,25 @@ def _build_bash_dag():
     """Local: скрипты уже на диске (volume), без clone и без PVC."""
     from airflow.operators.bash import BashOperator
 
-    pipeline = os.environ.get("PIPELINE_DIR", "/opt/querulus/monitoring/pipeline")
+    pipeline = os.environ.get(
+        "PIPELINE_DIR", "/opt/querulus/monitoring/pipeline"
+    )
     local_synth = os.environ.get(
         "LOCAL_SYNTHETIC_DIR", "/opt/querulus/monitoring/local/synthetic"
     )
-    use_synth = os.environ.get("QUERULUS_USE_SYNTHETIC", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
+    use_synth = _truthy(os.environ.get("QUERULUS_USE_SYNTHETIC", ""))
     synth_dir = os.environ.get("SYNTHETIC_DATA_DIR", f"{local_synth}/data")
     generate = os.environ.get("GENERATE_SCRIPT", f"{local_synth}/generate.py")
 
     if use_synth:
         # Локальная отладка без контурных БД: synthetic wrappers
-        errors_cmd = f"python {local_synth}/run_errors.py"
-        drift_cmd = f"python {local_synth}/run_datadrift.py"
-        fin_cmd = f"python {local_synth}/run_fin_effect.py"
+        errors_cmd = f"python {shlex.quote(f'{local_synth}/run_errors.py')}"
+        drift_cmd = f"python {shlex.quote(f'{local_synth}/run_datadrift.py')}"
+        fin_cmd = f"python {shlex.quote(f'{local_synth}/run_fin_effect.py')}"
     else:
-        errors_cmd = f"python {pipeline}/errors.py"
-        drift_cmd = f"python {pipeline}/datadrift.py"
-        fin_cmd = f"python {pipeline}/fin_effect.py"
+        errors_cmd = f"python {shlex.quote(f'{pipeline}/errors.py')}"
+        drift_cmd = f"python {shlex.quote(f'{pipeline}/datadrift.py')}"
+        fin_cmd = f"python {shlex.quote(f'{pipeline}/fin_effect.py')}"
 
     with DAG(
         dag_id=task_name,
@@ -120,22 +124,29 @@ def _build_bash_dag():
         tags=tags + ["bash"],
     ) as dag:
         run_errors = BashOperator(task_id="errors", bash_command=errors_cmd)
-        run_datadrift = BashOperator(task_id="datadrift", bash_command=drift_cmd)
-        run_fin_effect = BashOperator(task_id="fin_effect", bash_command=fin_cmd)
+        run_datadrift = BashOperator(
+            task_id="datadrift", bash_command=drift_cmd
+        )
+        run_fin_effect = BashOperator(
+            task_id="fin_effect", bash_command=fin_cmd
+        )
         is_monday_alert = ShortCircuitOperator(
             task_id="is_monday_alert",
             python_callable=_is_monday_alert,
         )
         alert_email = BashOperator(
             task_id="alert_email",
-            bash_command=f"python {pipeline}/alert_email.py",
+            bash_command=f"python {shlex.quote(f'{pipeline}/alert_email.py')}",
         )
         metrics = [run_errors, run_datadrift, run_fin_effect]
         if use_synth and generate and synth_dir:
             # Сначала генерим фиктивные данные, потом считаем метрики
             generate_synthetic = BashOperator(
                 task_id="generate_synthetic",
-                bash_command=f"python {generate} --out {synth_dir}",
+                bash_command=(
+                    f"python {shlex.quote(generate)} "
+                    f"--out {shlex.quote(synth_dir)}"
+                ),
             )
             generate_synthetic >> metrics
         # Три метрики параллельно → гейт понедельника → письмо
@@ -150,13 +161,19 @@ def _build_k8s_dag():
     PVC airflow-dag-venv нет на кластере — не монтируем.
     Каждый этапный pod заново клонирует репо (диск между pod не общий).
     """
-    from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
+    from airflow.providers.cncf.kubernetes.operators.pod import (
+        KubernetesPodOperator,
+    )
     from kubernetes.client import models as k8s
 
-    # Volumes 1:1 как MONITORING_BUU (иначе pod висит Pending на отсутствующих CM)
+    # Volumes 1:1 как MONITORING_BUU
+    # (иначе pod висит Pending на отсутствующих CM)
     volume_mount = [
         k8s.V1VolumeMount(
-            mount_path="/opt/airflow/dags", name="dags", sub_path=None, read_only=True
+            mount_path="/opt/airflow/dags",
+            name="dags",
+            sub_path=None,
+            read_only=True,
         ),
         k8s.V1VolumeMount(
             mount_path="/etc/krb5.conf",
@@ -219,7 +236,9 @@ def _build_k8s_dag():
         ),
         k8s.V1Volume(
             name="adh-etl-user-airflow-keytab",
-            secret=k8s.V1SecretVolumeSource(secret_name="adh-etl-user.airflow.keytab"),
+            secret=k8s.V1SecretVolumeSource(
+                secret_name="adh-etl-user.airflow.keytab"
+            ),
         ),
     ]
 
@@ -230,7 +249,7 @@ def _build_k8s_dag():
         limits=k8s_base["resources"]["limits"],
     )
 
-    # Токен GitLab → URL clone (логин/пароль Connection не логируем)
+    # Токен GitLab → URL clone.
     gl_token = BaseHook.get_connection("gitlab_token")
     git_url = "https://{login}:{token}@gitlab.vsk.ru{git_path}".format(
         login=gl_token.login,
@@ -269,7 +288,8 @@ def _build_k8s_dag():
         "EMAIL_LOGIN": email.login or "",
         "EMAIL_PASSWORD": email.password or "",
     }
-    # Опционально: файл-override ретро (по умолчанию Hive train main = datadrift)
+    # Опционально: файл-override ретро
+    # (по умолчанию Hive train main = datadrift)
     retro_path = Variable.get("querulus_fin_effect_retro_path", default_var="")
     if retro_path:
         user_env["FIN_EFFECT_RETRO_PATH"] = retro_path
@@ -286,9 +306,12 @@ def _build_k8s_dag():
     }
     env_vars = {**system_env, **user_env}
 
-    # --- bash: как MONITORING_BUU — rm/mkdir/clone/venv в /tmp, потом make -----
+    # --- bash: как MONITORING_BUU — rm/mkdir/clone/venv в /tmp, потом make ---
     def _bootstrap_cmd(*, make_targets: str, label: str) -> str:
-        """Полный bootstrap в /tmp + make-цели (через пробел). Не трогает БД сам по себе."""
+        """Полный bootstrap в /tmp + make-цели (через пробел).
+
+        Не трогает БД сам по себе.
+        """
         return f"""
 set -e
 echo "=== [{label}] kinit ==="
@@ -330,9 +353,11 @@ echo "=== [{label}] DONE ==="
             env_vars=env_vars,
             cmds=["bash", "-cx", bash],
             # Удаляем только успешные: при fail pod остаётся → kubectl logs
-            # (UI часто отдаёт пустой http://:8793 — hostname log-server не задан)
+            # (UI часто отдаёт пустой http://:8793 —
+            # hostname log-server не задан)
             on_finish_action="delete_succeeded_pod",
-            # Clear/retry не должен цепляться к старому Failed-pod (иначе нет [base] логов)
+            # Clear/retry не должен цепляться к старому Failed-pod
+            # (иначе нет [base] логов)
             reattach_on_restart=False,
             in_cluster=True,
             do_xcom_push=False,
@@ -345,8 +370,8 @@ echo "=== [{label}] DONE ==="
         dag_id=task_name,
         default_args=default_args,
         description=(
-            "Querulus monitoring: prepare → errors → datadrift → fin_effect "
-            "→ (Mon) alert_email"
+            "Querulus monitoring: prepare → parallel metrics "
+            "(errors, datadrift, fin_effect) → (Mon) alert_email"
         ),
         schedule=dag_schedule_interval,
         catchup=False,
@@ -358,7 +383,8 @@ echo "=== [{label}] DONE ==="
             "errors", _bootstrap_cmd(make_targets="errors", label="errors")
         )
         datadrift = _k8s_task(
-            "datadrift", _bootstrap_cmd(make_targets="datadrift", label="datadrift")
+            "datadrift",
+            _bootstrap_cmd(make_targets="datadrift", label="datadrift"),
         )
         fin_effect = _k8s_task(
             "fin_effect",
@@ -373,7 +399,12 @@ echo "=== [{label}] DONE ==="
             _bootstrap_cmd(make_targets="alert_email", label="alert_email"),
         )
 
-        prepare >> [errors, datadrift, fin_effect] >> is_monday_alert >> alert_email
+        (
+            prepare
+            >> [errors, datadrift, fin_effect]
+            >> is_monday_alert
+            >> alert_email
+        )
     return dag
 
 

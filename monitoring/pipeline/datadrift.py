@@ -1,42 +1,25 @@
-"""DataDrift: Hive reference (main+second) + Oracle маршруты → Querulus_DataDrift.
+"""Hive reference + Oracle routes → Querulus_DataDrift.
 
-Источники:
-  * train — Hive raw → ``train_filter`` → ``prepare_dataset`` (clf+rg),
-    как у сервиса; для rg дополнительно ``sev_target_range``
-    (``TARGET_SEV.between(1, 1.5e6)`` для main; иначе ``column_target > 0``);
-  * prod — Oracle ``spr_uu_json_log``, маршруты ``_DRIFT_ROUTES``:
-      - ``input`` — сырой JSON запроса ОИСУУ → SPR (список словарей);
-        фильтры prod-строк (филиал по названиям, GIBDD) и
-        ``prepare_dataset`` clf/rg — та же закодированная плоскость, что train;
-      - ``model`` — уже закодированный output ответа модели
-        (main/second_response.df.output), без повторного prepare;
-  * PSI/KL/JS — движок из ``config.DEFAULT_DRIFT_ENGINE`` (env ``DRIFT_ENGINE``):
-    ``native`` — ``pipeline.drift_metrics`` (квантильные бины + NaN-бин);
-    ``mldataworker`` — ``mldataworker.datadrift.DataDrift`` тем же вызовом,
-    что архивный ``MonitoringManager`` (архив datadrift_*_calc/main.py):
-    ``DataDrift(...).report(X_train, X_test)``; если в сборке только новый
-    API — ``review(DataContext)``. Числа движков несравнимы — при
-    переключении чистить историю таблицы;
-  * история — скользящие окна ``_DRIFT_WINDOW_DAYS`` дней по ``time_stamp``:
-    PSI точки на дату D — на prod-строках ``D-13 … D`` (``date`` = последний
-    день окна), поэтому в Grafana видно, как дрифт менялся. Сегодняшний
-    (неполный) день и дни, уже лежащие в таблице по всем моделям,
-    пропускаются; guard (date/model_name/track) не даёт дублей;
-  * ``dif_*`` / ``mode_*`` — после decode code→label по ``replace``
-    из pickle (человекочитаемо; cats: strip+casefold);
-  * фичи — из pickle ``model_config`` (или override ``config.features``),
-    shared clf∩rg → ``*__rg`` как в integration; ∩ train ∩ prod;
-    пропуски → ALERT в логе.
+Train: train_filter → prepare_dataset clf/rg, as in the service. Regression
+also uses sev_target_range (main: TARGET_SEV in [1, 1.5e6]), else target > 0.
+Prod: input JSON is filtered and prepared; model output is already encoded.
 
-Pickle: ``model_config`` для prepare + обратного ``replace``
-(``pipeline/models/`` или ``DRIFT_MODELS_DIR``).
+PSI/KL/JS use DEFAULT_DRIFT_ENGINE (env DRIFT_ENGINE): native quantile/NaN
+bins or mldataworker report(X_train, X_test), with review(DataContext) for
+new wheels. Engine values are not comparable; clear history when switching.
+Decoded labels supply dif/mode; categorical comparisons strip/casefold.
 
-Своп main/second моделей: меняются только slot/stem/hive/pickle в
-``DEFAULT_DRIFT_MODELS`` — маршруты и код от slot не зависят.
+History uses 14-day windows D-13 … D, dated on the final day. Skip today
+(incomplete) and days present for all models; guard date/model_name/track.
+Features come from pickle model_config or config.features; shared clf/rg
+names gain __rg. Missing train/prod features emit ALERTs.
 
-Kerberos: ``kinit`` в DAG до ``make automl``.
-Synthetic — ``local/synthetic/run_datadrift.py``.
+Configs and inverse replace maps come from pipeline/models or
+DRIFT_MODELS_DIR. Swap models via DEFAULT_DRIFT_MODELS slot/stem/hive/pickle;
+routes are independent of slots. Run kinit in the DAG before make automl.
+Synthetic entry point: local/synthetic/run_datadrift.py.
 """
+
 from __future__ import annotations
 
 import logging
@@ -55,23 +38,32 @@ from sqlalchemy.engine import Engine
 _PIPELINE_ROOT = Path(__file__).resolve().parent
 if str(_PIPELINE_ROOT) not in sys.path:
     sys.path.insert(0, str(_PIPELINE_ROOT))
-import _bootstrap_path  # noqa: F401 — monorepo + standalone GitLab clone
+import _bootstrap_path  # noqa: E402, F401 — monorepo + standalone clone
 
-from pipeline.config import FILIALS
-from pipeline.settings import Settings, load_settings
-from pipeline.db import (
+from pipeline.config import FILIALS  # noqa: E402
+from pipeline.db import (  # noqa: E402
     connect_oracle,
     expand_querulus_model_output,
     expand_querulus_request_features,
     query_spr_uu_json_log,
 )
-from pipeline.write_sql import get_engine, write_append_guarded
+from pipeline.drift_metrics import decoded_stats  # noqa: E402
+from pipeline.settings import Settings, load_settings  # noqa: E402
+from pipeline.write_sql import get_engine, write_append_guarded  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger("datadrift")
 
 # Мета-колонки не участвуют в PSI (это ярлыки модели/трека, не фичи)
-META_COLS = {"stem", "slot", "track", "run_date", "model_label", "model_name", "model_version"}
+META_COLS = {
+    "stem",
+    "slot",
+    "track",
+    "run_date",
+    "model_label",
+    "model_name",
+    "model_version",
+}
 # Pickle stem → [clf, rg]; см. pipeline/models/README.md
 _DEFAULT_MODELS_DIR = _PIPELINE_ROOT / "models"
 
@@ -133,13 +125,16 @@ def _is_categorical_replace(replace: dict | None) -> bool:
     try:
         from mldataworker.core.enums import FeatureEngineering
 
-        return replace.get(FeatureEngineering.feature_type) != FeatureEngineering.numerical
+        return (
+            replace.get(FeatureEngineering.feature_type)
+            != FeatureEngineering.numerical
+        )
     except ImportError:
         return replace.get("_TYPE_") != "_NUM_"
 
 
 def _prefer_category_label(current: Any, candidate: Any) -> Any:
-    """При коллизии code→label предпочитаем человекочитаемую строку, не цифру."""
+    """При коллизии code→label предпочитаем текст, не цифру."""
     cur_s, cand_s = str(current), str(candidate)
     cur_digit = cur_s.isdigit()
     cand_digit = cand_s.isdigit()
@@ -158,7 +153,7 @@ def _float32_variant(value: float) -> float | None:
 
 
 def _lookup_variants(value: Any) -> list[Any]:
-    """Эквивалентные ключи для lookup: 1 ↔ 1.0 ↔ "1" (JSON/pickle расходятся)."""
+    """Ключи lookup для JSON/pickle: 1 ↔ 1.0 ↔ "1"."""
     keys: list[Any] = [value]
     if isinstance(value, bool):
         return keys
@@ -202,7 +197,9 @@ def _invert_categorical_replace(replace: dict) -> dict[Any, Any]:
     return inv
 
 
-def _extend_inverse_with_mapping(inv: dict[Any, Any], mapping: Any) -> dict[Any, Any]:
+def _extend_inverse_with_mapping(
+    inv: dict[Any, Any], mapping: Any
+) -> dict[Any, Any]:
     """Добавить в inverse-карту закодированные значения ``woe_cat`` → label.
 
     ``prepare`` для ``woe_cat`` делает ``series.map(mapping)``, поэтому в
@@ -238,25 +235,34 @@ def _build_label_map(feat: Any) -> dict[Any, Any]:
     return inv
 
 
-def build_category_label_maps(clf_cfg: Any, rg_cfg: Any) -> dict[str, dict[Any, Any]]:
-    """col → (plane value → label) из clf+rg ``model_config``; shared → ``*__rg``."""
+def build_category_label_maps(
+    clf_cfg: Any, rg_cfg: Any
+) -> dict[str, dict[Any, Any]]:
+    """clf/rg plane values → labels; shared rg names gain ``__rg``."""
     maps: dict[str, dict[Any, Any]] = {}
-    clf_names: set[str] = set()
-    for feat in getattr(clf_cfg, "features", None) or []:
+    clf_features = getattr(clf_cfg, "features", None) or []
+    # Shared names follow the feature plane, not label-map eligibility.
+    clf_names = {
+        feat.name for feat in clf_features if getattr(feat, "name", None)
+    }
+    for feat in clf_features:
         name = getattr(feat, "name", None)
-        if not name or not _is_categorical_replace(
-            getattr(feat, "replace", None)
-        ) and str(getattr(feat, "encoding", "") or "") != "WoE_cat_to_num":
+        if (
+            not name
+            or not _is_categorical_replace(getattr(feat, "replace", None))
+            and str(getattr(feat, "encoding", "") or "") != "WoE_cat_to_num"
+        ):
             continue
         inv = _build_label_map(feat)
         if inv:
             maps[name] = inv
-            clf_names.add(name)
     for feat in getattr(rg_cfg, "features", None) or []:
         name = getattr(feat, "name", None)
-        if not name or not _is_categorical_replace(
-            getattr(feat, "replace", None)
-        ) and str(getattr(feat, "encoding", "") or "") != "WoE_cat_to_num":
+        if (
+            not name
+            or not _is_categorical_replace(getattr(feat, "replace", None))
+            and str(getattr(feat, "encoding", "") or "") != "WoE_cat_to_num"
+        ):
             continue
         inv = _build_label_map(feat)
         if not inv:
@@ -267,7 +273,7 @@ def build_category_label_maps(clf_cfg: Any, rg_cfg: Any) -> dict[str, dict[Any, 
 
 
 def features_from_model_configs(clf_cfg: Any, rg_cfg: Any) -> list[str]:
-    """Имена фич после combine clf+rg: shared → ``*__rg`` (как output сервиса)."""
+    """Имена фич clf+rg: shared → ``*__rg`` (как output сервиса)."""
     names: list[str] = []
     seen: set[str] = set()
     clf_names: set[str] = set()
@@ -328,7 +334,7 @@ def decode_category_columns(
     df: pd.DataFrame,
     label_maps: dict[str, dict[Any, Any]],
 ) -> pd.DataFrame:
-    """Раскодировать категориальные колонки (code→label) → string для dif/mode."""
+    """Категориальные code→label → string для dif/mode."""
     if df.empty or not label_maps:
         return df
     out = df.copy()
@@ -401,7 +407,9 @@ def _import_mldataworker() -> type:
         logger.info(
             "mldataworker.DataDrift || version=%s || file=%s",
             getattr(mldataworker, "__version__", "?"),
-            getattr(sys.modules.get("mldataworker.datadrift"), "__file__", "?"),
+            getattr(
+                sys.modules.get("mldataworker.datadrift"), "__file__", "?"
+            ),
         )
         _MDW_SOURCE_LOGGED = True
     return DataDrift
@@ -431,7 +439,7 @@ def _mldataworker_drift_metrics(
         col: "CATEGORICAL" if col in cats else "NUMERICAL"
         for col in x_train_c.columns
     }
-    # общий LabelEncoder на train∪prod: transform новых prod-категорий не падает
+    # Factorize train∪prod so unseen prod categories have valid codes.
     for col in cats:
         joined = pd.concat(
             [x_train_c[col].astype("string"), x_prod_c[col].astype("string")],
@@ -449,7 +457,9 @@ def _mldataworker_drift_metrics(
         else:
             from mldataworker.monitoring_result import DataContext
 
-            result = lib.review(DataContext(X_train=x_train_c, X_test=x_prod_c))
+            result = lib.review(
+                DataContext(X_train=x_train_c, X_test=x_prod_c)
+            )
     if not {"PSI", "KL", "JS"}.intersection(result.columns):
         result = result.T
     result = result.reset_index().rename(columns={"index": "col"})
@@ -459,38 +469,16 @@ def _mldataworker_drift_metrics(
     return result, types
 
 
-def _decoded_stats(
-    out: pd.DataFrame,
-    base: pd.DataFrame,
-    control: pd.DataFrame,
-    *,
-    categorical_columns: Iterable[str] = (),
-    types: dict[Any, str] | None = None,
-    dif_len: int = 100,
-) -> pd.DataFrame:
-    """TYPE и статистики — ``drift_metrics`` по decode-значениям (labels)."""
-    from pipeline.drift_metrics import decoded_stats
-
-    return decoded_stats(
-        out,
-        base,
-        control,
-        categorical_columns=categorical_columns,
-        types=types,
-        dif_len=dif_len,
-    )
-
-
 def _feature_frame(df: pd.DataFrame, features: Iterable[str]) -> pd.DataFrame:
-    # Дубли меток (напр. rename X→X__rg при уже существующей X__rg) ломают
-    # report()/review(): df[col] вернёт DataFrame без .dtype. Берём первое вхождение.
+    # Keep first labels: report/review needs Series, not duplicate columns.
     dup = df.columns[df.columns.duplicated()].unique().tolist()
     if dup:
         logger.warning(
-            "duplicate columns in frame || %s — оставлено первое вхождение", dup
+            "duplicate columns in frame || %s — оставлено первое вхождение",
+            dup,
         )
         df = df.loc[:, ~df.columns.duplicated()]
-    cols = [c for c in features if c in df.columns]
+    cols = [c for c in dict.fromkeys(features) if c in df.columns]
     return df[cols].copy()
 
 
@@ -522,7 +510,7 @@ def placeholder_drift_rows(
     model_label: str,
     run_date: date,
 ) -> pd.DataFrame:
-    """Строки в Querulus_DataDrift для фич обучения без PSI (нет в train/prod)."""
+    """Строки для фич без PSI: нет в train/prod."""
     rows: list[dict[str, Any]] = []
     for col in missing:
         if not col or col in META_COLS:
@@ -576,7 +564,7 @@ def compute_datadrift(
     categorical_columns: Iterable[str] | None = None,
     engine: str = "native",
 ) -> pd.DataFrame:
-    """PSI/KL/JS (engine: native|mldataworker) на encoded; ``dif_*`` из labels."""
+    """PSI/KL/JS на encoded (native|mldataworker); dif/mode из labels."""
     run_date = run_date or datetime.now().date()
     feat_list = [c for c in features if c not in META_COLS]
     parts: list[pd.DataFrame] = []
@@ -600,12 +588,13 @@ def compute_datadrift(
             skipped = [c for c in feat_list if c not in set(metrics["col"])]
             if skipped:
                 logger.warning(
-                    "datadrift lib skipped features || stem=%s track=%s || cols=%s",
+                    "datadrift lib skipped features || "
+                    "stem=%s track=%s || cols=%s",
                     stem,
                     track,
                     skipped,
                 )
-            out = _decoded_stats(
+            out = decoded_stats(
                 metrics,
                 x_base,
                 x_control,
@@ -720,7 +709,9 @@ def compute_datadrift_by_meta(
         track = str(row["track"])
         prod_g = prod[(prod["stem"] == stem) & (prod["track"] == track)]
         if "stem" in train.columns and "track" in train.columns:
-            train_g = train[(train["stem"] == stem) & (train["track"] == track)]
+            train_g = train[
+                (train["stem"] == stem) & (train["track"] == track)
+            ]
             if train_g.empty:
                 train_g = train
         else:
@@ -743,11 +734,13 @@ def compute_datadrift_by_meta(
             )
         )
     if not parts:
-        return compute_datadrift(train, prod, features, run_date=run_date, engine=engine)
+        return compute_datadrift(
+            train, prod, features, run_date=run_date, engine=engine
+        )
     return pd.concat(parts, ignore_index=True)
 
 
-# --- extract (prod) ------------------------------------------------------------
+# --- extract (prod) ---
 
 
 def apply_train_filter(
@@ -758,9 +751,9 @@ def apply_train_filter(
 ) -> pd.DataFrame:
     """Срез Hive-train для datadrift по ``model['train_filter']``.
 
-    * дата: ``date_col`` (дефолт PAYMENT_ORDER_DATE_TIME), start/end inclusive;
-    * филиалы: ``filial_col`` isin, сравнение через ``casefold``.
-    Пустой/отсутствующий filter → df без изменений. Не используется в fin_effect.
+    Даты inclusive: date_col (default PAYMENT_ORDER_DATE_TIME), start/end.
+    Филиалы: filial_col isin, strip/casefold. Пустой filter не меняет df.
+    В fin_effect не используется.
     """
     if not train_filter:
         return df
@@ -789,13 +782,15 @@ def apply_train_filter(
                 mask &= d <= pd.Timestamp(date_end)
             out = out.loc[mask].copy()
             logger.info(
-                "train_filter date || stem=%s || col=%s || [%s .. %s] || rows %s → %s",
+                "train_filter date || stem=%s || col=%s || "
+                "[%s .. %s] || rows %s → %s || shape=%s",
                 stem,
                 date_col,
                 date_start or "-",
                 date_end or "-",
                 n0,
                 len(out),
+                out.shape,
             )
             n0 = len(out)
 
@@ -809,36 +804,37 @@ def apply_train_filter(
                 filial_col,
             )
         else:
-            wanted = {str(f).strip().casefold() for f in filials if str(f).strip()}
-            series = out[filial_col].astype("string").fillna("").map(
-                lambda v: str(v).strip().casefold()
+            wanted = {
+                str(f).strip().casefold() for f in filials if str(f).strip()
+            }
+            series = (
+                out[filial_col]
+                .astype("string")
+                .fillna("")
+                .map(lambda v: str(v).strip().casefold())
             )
             out = out.loc[series.isin(wanted)].copy()
             logger.info(
-                "train_filter filial || stem=%s || col=%s || n_filials=%s || rows %s → %s",
+                "train_filter filial || stem=%s || col=%s || "
+                "n_filials=%s || rows %s → %s || shape=%s",
                 stem,
                 filial_col,
                 len(wanted),
                 n0,
                 len(out),
+                out.shape,
             )
 
     return out
 
 
 class _DriftConfigUnpickler(pickle.Unpickler):
-    """Unpickle ``[clf, rg]`` без catboost/xgboost/моделей.
+    """Load configs without model weights.
 
-    Веса модели не нужны — только ``model_config`` для prepare_dataset;
-    классы ``mldataworker.*`` резолвятся из установленного пакета.
-
-    Legacy-пикли, экспортированные сервисом на ``outboxml`` (вторая модель),
-    ссылаются на ``outboxml.*`` — тот же код под другим именем; алиас
-    маппит их на ``mldataworker.*``, чтобы outboxml не требовался в venv.
+    Legacy service pickles name outboxml; resolve them via mldataworker
+    so deployment does not need both packages.
     """
 
-    _LEGACY_PACKAGE = "outboxml"
-    _PACKAGE = "mldataworker"
     _STUB_PREFIXES = (
         "catboost",
         "xgboost",
@@ -870,19 +866,14 @@ class _DriftConfigUnpickler(pickle.Unpickler):
         return _Stub
 
     def find_class(self, module: str, name: str):  # noqa: ANN201
-        module = self._legacy_module(module)
-        if any(module == p or module.startswith(p + ".") for p in self._STUB_PREFIXES):
+        if module == "outboxml" or module.startswith("outboxml."):
+            module = "mldataworker" + module[len("outboxml") :]
+        if any(
+            module == p or module.startswith(p + ".")
+            for p in self._STUB_PREFIXES
+        ):
             return self._stub(name)
         return super().find_class(module, name)
-
-    def _legacy_module(self, module: str) -> str:
-        """``outboxml[.x]`` → ``mldataworker[.x]`` (пикли старого сервиса)."""
-        if module == self._LEGACY_PACKAGE:
-            return self._PACKAGE
-        prefix = self._LEGACY_PACKAGE + "."
-        if module.startswith(prefix):
-            return self._PACKAGE + module[len(self._LEGACY_PACKAGE) :]
-        return module
 
 
 def models_dir() -> Path:
@@ -935,7 +926,7 @@ def _filter_target_range(
     value_range: tuple[float, float] | None = None,
     stem: str = "",
 ) -> pd.DataFrame:
-    """Срез train для regression: ``value_range`` inclusive, иначе ``target_col > 0``."""
+    """Regression train: value_range inclusive, иначе target_col > 0."""
     col = str(target_col or "").strip()
     if not col:
         return df
@@ -952,7 +943,8 @@ def _filter_target_range(
         lo, hi = value_range
         out = df.loc[y.between(lo, hi)].copy()
         logger.info(
-            "train_filter rg %s between [%s .. %s] || stem=%s || rows %s → %s || shape=%s",
+            "train_filter rg %s between [%s .. %s] || "
+            "stem=%s || rows %s → %s || shape=%s",
             col,
             lo,
             hi,
@@ -974,8 +966,10 @@ def _filter_target_range(
     return out
 
 
-def load_model_pair(stem: str, *, pickle_override: str = "") -> tuple[Any, Any]:
-    """Загрузить ``[clf, rg]`` из pickle сервиса (только config, без ML-весов)."""
+def load_model_pair(
+    stem: str, *, pickle_override: str = ""
+) -> tuple[Any, Any]:
+    """Загрузить [clf, rg] из pickle сервиса: config без ML-весов."""
     path = resolve_pickle_path(stem, pickle_override=pickle_override)
     if not path.is_file():
         raise FileNotFoundError(
@@ -987,7 +981,8 @@ def load_model_pair(stem: str, *, pickle_override: str = "") -> tuple[Any, Any]:
         group = _DriftConfigUnpickler(f).load()
     if not isinstance(group, (list, tuple)) or len(group) < 2:
         raise ValueError(
-            f"{path.name}: ожидается [clf, rg], получено {type(group).__name__}"
+            f"{path.name}: ожидается [clf, rg], "
+            f"получено {type(group).__name__}"
         )
     logger.info(
         "pickle loaded (config-only) || stem=%s || path=%s", stem, path
@@ -1040,7 +1035,7 @@ def _prepare_with_config(
     stem: str,
     stage: str,
 ) -> pd.DataFrame:
-    """``prepare_dataset`` с сохранёнными encoding из ``model_config`` (без fit)."""
+    """prepare_dataset с сохранёнными model_config encoding, без fit."""
     from mldataworker.core.data_prepare import prepare_dataset
 
     cfg = _normalize_categorical_replace_keys(cfg)
@@ -1091,7 +1086,9 @@ def prepare_train_like_service(
         len(base),
         len(base.columns),
     )
-    clf_prep = _prepare_with_config(base.copy(), clf_cfg, stem=stem, stage="train:clf")
+    clf_prep = _prepare_with_config(
+        base.copy(), clf_cfg, stem=stem, stage="train:clf"
+    )
     target_col = str(getattr(rg_cfg, "column_target", None) or "TARGET_SEV")
     sev_range = (train_filter or {}).get("sev_target_range")
     rg_base = _filter_target_range(
@@ -1102,7 +1099,8 @@ def prepare_train_like_service(
     )
     if rg_base.empty:
         logger.warning(
-            "rg train empty after target filter || stem=%s || col=%s || range=%s",
+            "rg train empty after target filter || "
+            "stem=%s || col=%s || range=%s",
             stem,
             target_col,
             sev_range or "> 0",
@@ -1112,7 +1110,8 @@ def prepare_train_like_service(
     )
     rg_prep = _rename_rg_shared_columns(clf_prep.columns, rg_prep)
     logger.info(
-        "prepare_dataset train done || stem=%s || clf_cols=%s || rg_cols=%s || "
+        "prepare_dataset train done || stem=%s || "
+        "clf_cols=%s || rg_cols=%s || "
         "clf_rows=%s || rg_rows=%s",
         stem,
         len(clf_prep.columns),
@@ -1154,7 +1153,8 @@ def _ensure_feature_columns(
         df[name] = pd.NA
     if missing:
         logger.warning(
-            "ALERT prod feature columns absent → NaN || stem=%s || track=%s || "
+            "ALERT prod feature columns absent → NaN || "
+            "stem=%s || track=%s || "
             "n=%s || cols=%s",
             stem,
             track,
@@ -1183,7 +1183,8 @@ def prepare_prod_like_service(
     _ensure_feature_columns(base, clf_cfg, stem=stem, track=track)
     _ensure_feature_columns(base, rg_cfg, stem=stem, track=track)
     logger.info(
-        "prepare_dataset prod raw || stem=%s || track=%s || rows=%s || cols_in=%s",
+        "prepare_dataset prod raw || stem=%s || track=%s || "
+        "rows=%s || cols_in=%s",
         stem,
         track,
         len(base),
@@ -1207,7 +1208,9 @@ def prepare_prod_like_service(
     return clf_prep, rg_prep
 
 
-def load_reference_dataset(settings: Settings, *, hive_table: str) -> pd.DataFrame:
+def load_reference_dataset(
+    settings: Settings, *, hive_table: str
+) -> pd.DataFrame:
     """Обучающая выборка одной модели — только Hive (без parquet-fallback)."""
     table = hive_table.strip()
     if not table:
@@ -1218,12 +1221,9 @@ def load_reference_dataset(settings: Settings, *, hive_table: str) -> pd.DataFra
 
     from pipeline.hadoop_extractor import HadoopExtractor
 
-    # локальный parquet-кэш после hdfs get — уникальное имя на таблицу
-    safe = table.replace(".", "_").replace("/", "_")
     logger.info("reference ← Hive %s", table)
     df = HadoopExtractor(
         source=table,
-        to_df=f"querulus_hive_reference_{safe}.parquet",
         app_name="querulus_datadrift",
     ).extract_dataset()
     logger.info(
@@ -1235,7 +1235,7 @@ def load_reference_dataset(settings: Settings, *, hive_table: str) -> pd.DataFra
 
 
 def _log_dates(raw: pd.DataFrame) -> pd.Series:
-    """Дата лога из ``time_stamp`` (Oracle отдаёт колонки в lower); NaT → None."""
+    """Дата из time_stamp (Oracle lower); пропуски остаются NaT."""
     if raw.empty or "time_stamp" not in raw.columns:
         return pd.Series(dtype="object")
     return pd.to_datetime(raw["time_stamp"], errors="coerce").dt.date
@@ -1249,8 +1249,10 @@ def _key_date(value: Any) -> str:
         return str(value)
 
 
-def _existing_drift_keys(engine: Engine, settings: Settings) -> set[tuple[str, str, str]]:
-    """Ключи (date, model_name, track) уже записанных строк Querulus_DataDrift."""
+def _existing_drift_keys(
+    engine: Engine, settings: Settings
+) -> set[tuple[str, str, str]]:
+    """Записанные ключи (date, model_name, track) Querulus_DataDrift."""
     sql = text(
         f"SELECT [date], [model_name], [track] "
         f"FROM [{settings.schema}].[{settings.table_drift}]"
@@ -1340,65 +1342,46 @@ def apply_prod_filter(
     track: str = "",
     label_maps: dict[str, dict[Any, Any]] | None = None,
 ) -> pd.DataFrame:
-    """Фильтры prod-строк: ГИБДД и список филиалов (``FILIALS`` из config.py).
+    """Exclude GIBDD rows and enforce the configured filial whitelist.
 
-    * пустые строки → NA;
-    * GIBDD: всегда исключаем ``_GIBDD_EXCLUDE`` (в input — «Да»; в output —
-      0/1, поэтому при несовпадении пробуем decode code→label по ``label_maps``);
-    * филиал: оставить ``FILIALS`` по названиям ``_FILIAL_COL``; если не совпало
-      (encoded output) — decode FILIAL по ``label_maps`` и повторное сравнение.
+    Decode mixed labels/codes per value, strip/casefold for comparison only.
+    Keep feature values for metrics; missing filter columns warn and skip.
     """
     if df.empty:
         return df
     out = df.copy()
-    for col in out.columns:
-        out[col] = out[col].map(
-            lambda v: pd.NA if isinstance(v, str) and v == "" else v
-        )
-
-    def _norm(series: pd.Series) -> pd.Series:
-        return series.astype("string").map(
-            lambda v: str(v).strip().casefold() if pd.notna(v) else ""
-        )
 
     def _label_map(col: str) -> dict[Any, Any] | None:
         if not label_maps:
             return None
         return label_maps.get(col) or label_maps.get(f"{col}__rg")
 
-    def _decoded_norm(col: str) -> pd.Series | None:
+    def _comparison_values(col: str) -> pd.Series:
         inv = _label_map(col)
-        if not inv:
-            return None
-        decoded = decode_category_columns(out[[col]], {col: inv})
-        return _norm(decoded[col])
+        decoded = out[col].map(lambda v: _decode_category_value(v, inv))
+        return decoded.astype("string").fillna("").str.strip().str.casefold()
 
     if _GIBDD_COL in out.columns:
         wanted = {e.strip().casefold() for e in _GIBDD_EXCLUDE}
-        mask = _norm(out[_GIBDD_COL]).isin(wanted)
-        mode = "labels"
-        if not mask.any():
-            decoded = _decoded_norm(_GIBDD_COL)
-            if decoded is not None:
-                mask = decoded.isin(wanted)
-                mode = "decoded"
-            else:
-                logger.warning(
-                    "ALERT prod_filter gibdd not applied || stem=%s track=%s || "
-                    "нет label-карты для %s, значения не совпали с %s || "
-                    "uniq=%s || shape=%s",
-                    stem,
-                    track,
-                    _GIBDD_COL,
-                    _GIBDD_EXCLUDE,
-                    list(out[_GIBDD_COL].dropna().unique())[:5],
-                    tuple(out.shape),
-                )
+        mask = _comparison_values(_GIBDD_COL).isin(wanted)
+        mode = "decoded" if _label_map(_GIBDD_COL) else "labels"
+        if not mask.any() and not _label_map(_GIBDD_COL):
+            logger.warning(
+                "ALERT prod_filter gibdd no matches or label map || "
+                "stem=%s track=%s || col=%s exclude=%s || "
+                "sample=%s || shape=%s",
+                stem,
+                track,
+                _GIBDD_COL,
+                _GIBDD_EXCLUDE,
+                list(out[_GIBDD_COL].dropna().unique())[:5],
+                tuple(out.shape),
+            )
         n0 = len(out)
         out = out.loc[~mask].copy()
         logger.info(
             "prod_filter gibdd || stem=%s track=%s || %s exclude %s || "
-            "match=%s || rows %s → %s",
+            "match=%s || rows %s → %s || shape=%s",
             stem,
             track,
             _GIBDD_COL,
@@ -1406,6 +1389,7 @@ def apply_prod_filter(
             mode,
             n0,
             len(out),
+            out.shape,
         )
     else:
         logger.warning(
@@ -1417,41 +1401,33 @@ def apply_prod_filter(
 
     filials = FILIALS
     if filials and _FILIAL_COL in out.columns:
-        wanted = {f.casefold() for f in filials}
-        series = _norm(out[_FILIAL_COL])
-        mask = series.isin(wanted)
-        mode = "labels"
-        if not mask.any():
-            # model output: FILIAL уже закодирован (17, ...) — decode code→label
-            decoded = _decoded_norm(_FILIAL_COL)
-            if decoded is not None:
-                series = decoded
-                mask = decoded.isin(wanted)
-                mode = "decoded"
+        wanted = {f.strip().casefold() for f in filials}
+        mask = _comparison_values(_FILIAL_COL).isin(wanted)
+        mode = "decoded" if _label_map(_FILIAL_COL) else "labels"
         n0 = len(out)
-        if mask.any():
-            out = out.loc[mask].copy()
-            logger.info(
-                "prod_filter filial || stem=%s track=%s || n_filials=%s || "
-                "match=%s || rows %s → %s",
-                stem,
-                track,
-                len(wanted),
-                mode,
-                n0,
-                len(out),
-            )
-        else:
+        if not mask.any():
             logger.warning(
-                "ALERT prod_filter filial not applied || stem=%s track=%s || "
-                "значения %s не совпали с названиями ни напрямую, ни после "
-                "decode (нет карты / иное кодирование) || sample=%s || shape=%s",
+                "ALERT prod_filter filial zero matches || "
+                "stem=%s track=%s || col=%s || sample=%s || shape=%s",
                 stem,
                 track,
                 _FILIAL_COL,
                 list(out[_FILIAL_COL].dropna().unique())[:5],
                 tuple(out.shape),
             )
+        # Zero matches is an empty slice, not permission to skip filtering.
+        out = out.loc[mask].copy()
+        logger.info(
+            "prod_filter filial || stem=%s track=%s || n_filials=%s || "
+            "match=%s || rows %s → %s || shape=%s",
+            stem,
+            track,
+            len(wanted),
+            mode,
+            n0,
+            len(out),
+            out.shape,
+        )
     elif filials:
         logger.warning(
             "prod_filter filial skipped || stem=%s track=%s || missing col=%s",
@@ -1558,7 +1534,8 @@ def _prod_features_for_input(
         return raw
     prod = expand_querulus_request_features(raw)
     logger.info(
-        "prod input expanded || stem=%s track=%s || logs=%s → rows=%s || shape=%s",
+        "prod input expanded || stem=%s track=%s || "
+        "logs=%s → rows=%s || shape=%s",
         stem,
         track,
         len(raw),
@@ -1636,7 +1613,8 @@ def resolve_drift_features(
     if missing:
         logger.warning(
             "ALERT datadrift features MISSING → row with empty PSI || "
-            "stem=%s || source=%s || wanted=%s || used=%s || missing=%s || cols=%s",
+            "stem=%s || source=%s || wanted=%s || "
+            "used=%s || missing=%s || cols=%s",
             stem,
             source,
             len(wanted),
@@ -1705,12 +1683,17 @@ def _load_train_state(
         train_filter=model.get("train_filter"),
     )
     logger.info(
-        "datadrift train prepared || stem=%s || clf.shape=%s || rg.shape=%s || "
+        "datadrift train prepared || stem=%s || "
+        "clf.shape=%s || rg.shape=%s || "
         "cat_cols=%s",
         stem,
         tuple(train_clf.shape),
         tuple(train_rg.shape),
-        sorted(c for c in label_maps if c in train_clf.columns or c in train_rg.columns),
+        sorted(
+            c
+            for c in label_maps
+            if c in train_clf.columns or c in train_rg.columns
+        ),
     )
 
     explicit = model.get("features")
@@ -1786,7 +1769,8 @@ def _drift_parts_for_route(
         wanted = kept
     if excluded:
         logger.info(
-            "datadrift input features limited || stem=%s || track=%s || kept=%s || "
+            "datadrift input features limited || "
+            "stem=%s || track=%s || kept=%s || "
             "not_in_request=%s",
             stem,
             track,
@@ -1944,7 +1928,8 @@ def main() -> int:
         dates = _log_dates(raw)
         if dates.empty:
             logger.warning(
-                "skip route || track=%s — no time_stamp for drift history", track
+                "skip route || track=%s — no time_stamp for drift history",
+                track,
             )
             continue
         for state in states:
@@ -2048,7 +2033,11 @@ def main() -> int:
         schema=settings.schema,
         guard_cols=["date", "model_name", "track"],
     )
-    over = int((report["PSI"] > settings.psi_threshold).sum()) if "PSI" in report else 0
+    over = (
+        int((report["PSI"] > settings.psi_threshold).sum())
+        if "PSI" in report
+        else 0
+    )
     logger.info(
         "datadrift done || rows_written=%s || models=%s || routes=%s || "
         "psi_over_threshold=%s",

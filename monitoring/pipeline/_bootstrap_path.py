@@ -1,9 +1,10 @@
-"""Сделать ``import pipeline.*`` рабочим в monorepo и в standalone GitLab-clone.
+"""Обеспечить ``import pipeline.*`` в monorepo и standalone GitLab-clone.
 
 Monorepo: ``monitoring/pipeline/*.py`` → в ``sys.path`` корень ``monitoring/``.
-Contour (querulus_monitoring.git): файлы в корне clone → регистрируем этот каталог
-как пакет ``pipeline`` (имя папки на диске другое).
+Contour (querulus_monitoring.git): файлы в корне clone → регистрируем
+этот каталог как пакет ``pipeline`` (имя папки на диске другое).
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -23,7 +24,9 @@ def ensure() -> None:
             sys.path.insert(0, parent)
         return
 
-    if "pipeline" in sys.modules and getattr(sys.modules["pipeline"], "__path__", None):
+    if "pipeline" in sys.modules and getattr(
+        sys.modules["pipeline"], "__path__", None
+    ):
         return
 
     init = _ROOT / "__init__.py"

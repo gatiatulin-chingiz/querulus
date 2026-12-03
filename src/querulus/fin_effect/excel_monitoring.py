@@ -1,10 +1,11 @@
 """Единая ITT-оценка финансового эффекта по витрине мониторинга."""
+
 from __future__ import annotations
 
 import zlib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -102,7 +103,11 @@ PSR_AMOUNT_CANDIDATES = {
         "Сумма выплат по ФУ",
         "Сумма_взыскано_по_ФУ",
     ),
-    "court": ("Cумма выплаты по суду", "Сумма выплаты по суду", "Суммы_взыскано_по_иску"),
+    "court": (
+        "Cумма выплаты по суду",
+        "Сумма выплаты по суду",
+        "Суммы_взыскано_по_иску",
+    ),
 }
 # Уже инцидентные суммы (одинаковы на всех строках) — при схлопе max, не sum.
 _INCIDENT_LEVEL_AMOUNT_COLS = frozenset(
@@ -146,7 +151,9 @@ class GroupRetroPriors:
         return {
             "group": self.group,
             "n_filials": len(self.filials),
-            "filials": ", ".join(self.filials) if self.group == "pilot" else "all other",
+            "filials": ", ".join(self.filials)
+            if self.group == "pilot"
+            else "all other",
             "n_rows": self.n_rows,
             "n_positive": self.n_positive,
             "n_positive_with_od": self.n_positive_with_od,
@@ -213,7 +220,9 @@ class MonitoringEffectResult:
     bootstrap_iterations: int
     bootstrap_compliance_iterations: int
     bootstrap_samples: pd.DataFrame = field(default_factory=pd.DataFrame)
-    bootstrap_compliance_samples: pd.DataFrame = field(default_factory=pd.DataFrame)
+    bootstrap_compliance_samples: pd.DataFrame = field(
+        default_factory=pd.DataFrame
+    )
     warnings: list[str] = field(default_factory=list)
 
 
@@ -247,7 +256,9 @@ def _required_existing(
 ) -> str:
     column = _first_existing(df, names)
     if column is None:
-        raise KeyError(f"Не найдена колонка {label}. Проверены: {tuple(names)}")
+        raise KeyError(
+            f"Не найдена колонка {label}. Проверены: {tuple(names)}"
+        )
     return column
 
 
@@ -273,7 +284,7 @@ def _series_mode(series: pd.Series) -> Any:
 
 
 def _collapse_result_check(series: pd.Series) -> float:
-    """РезультатПроверки на инцидент: Null игнорируем, непустой 0/1/−100 размазываем.
+    """РезультатПроверки на инцидент: Null игнорируем, 0/1/−100 размазываем.
 
     Если в инциденте есть −100 и Null → −100 (control на весь инцидент).
     Аналогично для 0/1. При конфликте нескольких непустых — мода,
@@ -316,11 +327,10 @@ def _aggregate_row_group(
 ) -> pd.Series:
     """Схлопывание строк: текст/категории — мода, числа — сумма, даты — min.
 
-    Номера инцидента/убытка — идентификаторы: не сумма и не «взять один» наугад.
+    Номера инцидента/убытка — ID: не сумма и не «взять один» наугад.
     Инцидент = ключ группы; убытки = список уникальных номеров через «; ».
     """
     out: dict[str, Any] = {}
-    id_cols = {incident_col, loss_col}
     for column in group.columns:
         series = group[column]
         if column == incident_col:
@@ -329,11 +339,7 @@ def _aggregate_row_group(
             out[column] = vals.iloc[0] if not vals.empty else np.nan
             continue
         if column == loss_col:
-            vals = (
-                series.dropna()
-                .astype("string")
-                .str.strip()
-            )
+            vals = series.dropna().astype("string").str.strip()
             vals = vals[vals.ne("") & vals.str.casefold().ne("nan")]
             uniq = list(dict.fromkeys(vals.tolist()))
             out[column] = "; ".join(uniq) if uniq else np.nan
@@ -365,7 +371,6 @@ def _aggregate_row_group(
         out[column] = _series_mode(series)
     out["_n_rows_collapsed"] = len(group)
     out["_loss_ids"] = out.get(loss_col, np.nan)
-    _ = id_cols
     return pd.Series(out)
 
 
@@ -392,7 +397,7 @@ def _psr_sums_by_incident(
     incident_col: str,
     psr_columns: dict[str, str],
 ) -> dict[str, pd.Series]:
-    """Σ претензия / ФУ / суд по всем убыткам инцидента (до фильтра «первичный»)."""
+    """Σ претензия / ФУ / суд по убыткам инцидента (до фильтра «первичный»)."""
     keys = df[incident_col].astype("string")
     out: dict[str, pd.Series] = {}
     for key, column in psr_columns.items():
@@ -447,7 +452,9 @@ def collapse_monitoring_to_incident(
             incident_col=incident_col,
             loss_col=loss_col,
         )
-        for incident_key, part in work.groupby(incident_col, dropna=False, sort=False)
+        for incident_key, part in work.groupby(
+            incident_col, dropna=False, sort=False
+        )
     ]
     out = pd.DataFrame(parts).reset_index(drop=True)
     # ключ группы надёжнее любой агрегации колонки
@@ -489,7 +496,9 @@ def filter_retro_lookback(
     dates = pd.to_datetime(df[date_column], errors="coerce")
     end = pd.Timestamp(as_of) if as_of is not None else dates.max()
     if pd.isna(end):
-        raise ValueError("В ретро-данных нет валидной даты для окна коэффициентов")
+        raise ValueError(
+            "В ретро-данных нет валидной даты для окна коэффициентов"
+        )
     start = end - pd.Timedelta(days=365.25 * float(lookback_years))
     mask = dates.between(start, end, inclusive="both")
     work = df.loc[mask].copy()
@@ -515,7 +524,7 @@ _BOOTSTRAP_WORKER: dict[str, Any] = {}
 
 
 def _bootstrap_worker_init(payload: dict[str, Any]) -> None:
-    """Инициализация процесса/потока: общие данные без pickle на каждую итерацию."""
+    """Инициализация worker: общие данные без pickle на каждую итерацию."""
     _BOOTSTRAP_WORKER.clear()
     _BOOTSTRAP_WORKER.update(payload)
     current = payload["current"]
@@ -567,7 +576,9 @@ def _bootstrap_one_seed(seed: int) -> dict[str, float] | None:
             pilot_names=ctx["pilot_names"],
         )
         picks = rng.integers(0, len(groups), size=len(groups))
-        current_sample = pd.concat([groups[index] for index in picks], ignore_index=True)
+        current_sample = pd.concat(
+            [groups[index] for index in picks], ignore_index=True
+        )
         outcomes = _add_outcomes(
             current_sample,
             pilot,
@@ -582,19 +593,6 @@ def _bootstrap_one_seed(seed: int) -> dict[str, float] | None:
         str(row["horizon"]): float(row["effect_per_case"])
         for row in effects.to_dict("records")
     }
-
-
-def _cluster_resample(
-    frame: pd.DataFrame,
-    rng: np.random.Generator,
-    *,
-    incident_groups: list[pd.DataFrame] | None = None,
-) -> pd.DataFrame:
-    groups = incident_groups or [
-        part for _, part in frame.groupby("_incident", dropna=False)
-    ]
-    picks = rng.integers(0, len(groups), size=len(groups))
-    return pd.concat([groups[index] for index in picks], ignore_index=True)
 
 
 def _bootstrap_ci(
@@ -612,7 +610,9 @@ def _bootstrap_ci(
     progress_desc: str = "bootstrap ITT",
     n_jobs: int | None = -1,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    empty_ci = pd.DataFrame(columns=["horizon", "ci_low", "ci_high", "n_bootstrap"])
+    empty_ci = pd.DataFrame(
+        columns=["horizon", "ci_low", "ci_high", "n_bootstrap"]
+    )
     empty_samples = pd.DataFrame(columns=["horizon", "effect_per_case"])
     if iterations <= 0:
         return empty_ci, empty_samples
@@ -623,7 +623,9 @@ def _bootstrap_ci(
         lookback_years=lookback_years,
         as_of=as_of,
     )
-    filial_col = _required_existing(retro_window, RETRO_FILIAL_CANDIDATES, "FILIAL")
+    filial_col = _required_existing(
+        retro_window, RETRO_FILIAL_CANDIDATES, "FILIAL"
+    )
     amount_col = _required_existing(
         retro_window, ("TARGET_FREQ_AMOUNT",), "TARGET_FREQ_AMOUNT"
     )
@@ -638,7 +640,9 @@ def _bootstrap_ci(
     court_col = _required_existing(
         retro_window, ("Суммы_взыскано_по_иску",), "Суммы_взыскано_по_иску"
     )
-    pilot_names = tuple(sorted({str(value).strip() for value in pilot_filials}))
+    pilot_names = tuple(
+        sorted({str(value).strip() for value in pilot_filials})
+    )
     payload = {
         "current": current,
         "retro": retro_window,
@@ -662,14 +666,18 @@ def _bootstrap_ci(
         _bootstrap_worker_init(payload)
         iterator: Any = seeds
         if tqdm is not None:
-            iterator = tqdm(seeds, total=iterations, desc=progress_desc, leave=True)
+            iterator = tqdm(
+                seeds, total=iterations, desc=progress_desc, leave=True
+            )
         results = [_bootstrap_one_seed(item) for item in iterator]
     else:
         ProcessPoolExecutor = concurrent.futures.ProcessPoolExecutor
         ThreadPoolExecutor = concurrent.futures.ThreadPoolExecutor
         as_completed = concurrent.futures.as_completed
 
-        def _collect(executor_cls: Any, init: bool) -> list[dict[str, float] | None]:
+        def _collect(
+            executor_cls: Any, init: bool
+        ) -> list[dict[str, float] | None]:
             collected: list[dict[str, float] | None] = []
             kwargs: dict[str, Any] = {"max_workers": workers}
             if init:
@@ -678,7 +686,9 @@ def _bootstrap_ci(
             else:
                 _bootstrap_worker_init(payload)
             with executor_cls(**kwargs) as pool:
-                futures = [pool.submit(_bootstrap_one_seed, item) for item in seeds]
+                futures = [
+                    pool.submit(_bootstrap_one_seed, item) for item in seeds
+                ]
                 done = as_completed(futures)
                 if tqdm is not None:
                     done = tqdm(
@@ -692,9 +702,9 @@ def _bootstrap_ci(
             return collected
 
         try:
-            # Процессы лучше для pandas (GIL); данные в initializer один раз на worker.
+            # Процессы лучше для pandas (GIL); initializer раз на worker.
             results = _collect(ProcessPoolExecutor, init=True)
-        except Exception:
+        except Exception:  # noqa: BLE001 — preserve thread fallback on worker failure
             results = _collect(ThreadPoolExecutor, init=False)
 
     values: dict[str, list[float]] = {"ult": []}
@@ -743,7 +753,7 @@ def _group_retro_priors(
     positive = amount > 0
     positive_with_od = positive & od.gt(0)
 
-    n_rows = int(len(df))
+    n_rows = len(df)
     n_positive = int(positive.sum())
     if n_rows == 0:
         raise ValueError(f"Нет строк для ретро-группы {group}")
@@ -752,9 +762,7 @@ def _group_retro_priors(
 
     od_sum = float(od[positive_with_od].sum())
     k_ultimate = (
-        float(amount[positive_with_od].sum() / od_sum)
-        if od_sum > 0
-        else 0.0
+        float(amount[positive_with_od].sum() / od_sum) if od_sum > 0 else 0.0
     )
     is_court = positive & court.gt(0)
     is_fu = positive & fu.gt(0) & ~is_court
@@ -787,7 +795,9 @@ def compute_terminal_priors(
         as_of=as_of,
     )
     filial_col = _required_existing(work, RETRO_FILIAL_CANDIDATES, "FILIAL")
-    amount_col = _required_existing(work, ("TARGET_FREQ_AMOUNT",), "TARGET_FREQ_AMOUNT")
+    amount_col = _required_existing(
+        work, ("TARGET_FREQ_AMOUNT",), "TARGET_FREQ_AMOUNT"
+    )
     od_col = _required_existing(
         work,
         ("RECOVEREDMAINDEBT_LAST_INST_SUM",),
@@ -804,13 +814,17 @@ def compute_terminal_priors(
         "Суммы_взыскано_по_иску",
     )
 
-    pilot_names = tuple(sorted({str(value).strip() for value in pilot_filials}))
+    pilot_names = tuple(
+        sorted({str(value).strip() for value in pilot_filials})
+    )
     pilot_norm = {value.casefold() for value in pilot_names}
     is_pilot = _normalize_text(work[filial_col]).isin(pilot_norm)
     pilot_df = work.loc[is_pilot]
     nonpilot_df = work.loc[~is_pilot & work[filial_col].notna()]
     nonpilot_names = tuple(
-        sorted(nonpilot_df[filial_col].dropna().astype(str).str.strip().unique())
+        sorted(
+            nonpilot_df[filial_col].dropna().astype(str).str.strip().unique()
+        )
     )
 
     kwargs = {
@@ -859,7 +873,9 @@ def _prepare_monitoring_contract(
         raise KeyError("Не найдена колонка Выплата по модели")
     other_costs_col = resolve_column(df, "other_costs")
     loss_col = _required_existing(df, LOSS_CANDIDATES, "номера убытка")
-    incident_col = _required_existing(df, INCIDENT_CANDIDATES, "номера инцидента")
+    incident_col = _required_existing(
+        df, INCIDENT_CANDIDATES, "номера инцидента"
+    )
     call_date_col = _required_alias(
         df,
         "model_call_date",
@@ -879,25 +895,44 @@ def _prepare_monitoring_contract(
     )
     if n_dup_rows:
         warnings.append(
-            f"Дедупликация по убытку: убрано/схлопнуто {n_dup_rows} лишних строк."
+            f"Дедупликация по убытку: убрано/схлопнуто {n_dup_rows} "
+            "лишних строк."
         )
 
     # даты до фильтров — иначе groupby может оставить object
     work[call_date_col] = pd.to_datetime(work[call_date_col], errors="coerce")
-    work[application_col] = pd.to_datetime(work[application_col], errors="coerce")
+    work[application_col] = pd.to_datetime(
+        work[application_col], errors="coerce"
+    )
 
-    # Σ ПСР по ВСЕМ убыткам инцидента — до primary-фильтра (на первичных суммы = 0)
+    # Σ ПСР по ВСЕМ убыткам инцидента — до primary (на первичных суммы = 0)
     psr_by_incident = _psr_sums_by_incident(
         work,
         incident_col=incident_col,
         psr_columns=psr_columns,
     )
 
-    # 2) базовые фильтры без Result (Null оставляем — размажется с соседей по инциденту)
+    # 2) фильтры без Result (Null размажется с соседей по инциденту)
     base = analytics_base_mask(work, filial_scope="pilot")
     work = work.loc[base].copy()
     if work.empty:
         raise ValueError("После базовых фильтров нет строк")
+
+    # Только денежные поля контракта: locale-строки должны суммироваться,
+    # а не превращаться в моду. Идентификаторы, категории и флаги не меняем.
+    money_columns = {
+        payment_col,
+        to_pay_col,
+        od_col,
+        recommended_col,
+        other_costs_col,
+        resolve_column(work, "emr20_overpay"),
+        resolve_column(work, "director_limit_amount"),
+        *psr_columns.values(),
+        *(_INCIDENT_LEVEL_AMOUNT_COLS & set(work.columns)),
+    }
+    for column in money_columns - {None}:
+        work[column] = _to_numeric(work[column])
 
     # 3) схлоп на инцидент; списанные по форме возмещения не входят
     work, collapse_stats = collapse_monitoring_to_incident(
@@ -927,7 +962,8 @@ def _prepare_monitoring_contract(
     work = work.loc[eligible].copy()
     if n_dropped_null_result:
         warnings.append(
-            "Инцидентов без Result∈{0,1,−100} после схлопывания (все Null/прочее): "
+            "Инцидентов без Result∈{0,1,−100} после схлопывания "
+            "(все Null/прочее): "
             f"{n_dropped_null_result}."
         )
     if work.empty:
@@ -949,7 +985,9 @@ def _prepare_monitoring_contract(
     )
     work["_paid_missing"] = _to_numeric(work[payment_col]).isna()
     work["_od_missing"] = _to_numeric(work[od_col]).isna()
-    work["_paid_to_date"] = _to_numeric(work[payment_col]).fillna(0.0).clip(lower=0.0)
+    work["_paid_to_date"] = (
+        _to_numeric(work[payment_col]).fillna(0.0).clip(lower=0.0)
+    )
     work["_to_pay"] = _to_numeric(work[to_pay_col]).fillna(0.0).clip(lower=0.0)
     work["_od"] = _to_numeric(work[od_col])
     work["_recommended_extra"] = (
@@ -974,15 +1012,19 @@ def _prepare_monitoring_contract(
         # после схлопа 0/1 может стать суммой по убыткам — любой вызов = True
         work["_model_called"] = _to_numeric(work[call_col]).fillna(0.0).gt(0)
     else:
-        # нет флага вызова: считаем «вызывали» = назначение в модель (Result 0/1)
+        # нет флага вызова: «вызывали» = назначение в модель (Result 0/1)
         work["_model_called"] = work["_group"].eq("model")
         warnings.append(
             "Нет колонки вызова модели — в воронке «вызывали» = Result∈{0,1}."
         )
-    # Факт ПСР — с полных сумм по инциденту (до primary), не с колонок primary-строки
+    # Факт ПСР — с полных сумм инцидента (до primary), не с primary-строки
     for key, by_inc in psr_by_incident.items():
         work[f"_psr_{key}"] = (
-            work[incident_col].astype("string").map(by_inc).fillna(0.0).astype(float)
+            work[incident_col]
+            .astype("string")
+            .map(by_inc)
+            .fillna(0.0)
+            .astype(float)
         )
     work["_observed_psr"] = work[
         ["_psr_pretension", "_psr_fu", "_psr_court"]
@@ -990,14 +1032,17 @@ def _prepare_monitoring_contract(
     n_with_obs = int(work["_observed_psr"].gt(0).sum())
     if n_with_obs:
         warnings.append(
-            f"Фактический ПСР (претензия/ФУ/суд) > 0 у {n_with_obs} инцидентов; "
+            f"Фактический ПСР (претензия/ФУ/суд) > 0 у {n_with_obs} "
+            "инцидентов; "
             "входит в Yult и вычитается из прогнозного хвоста."
         )
     # Доли путей: на «первичных» строках суммы ПСР обычно 0 (они на
     # претензионных/судебных убытках). Для shares — инцидентные флаги.
     pret_flag_col = resolve_column(work, "pretension")
     if pret_flag_col is not None:
-        work["_path_pretension"] = _to_numeric(work[pret_flag_col]).fillna(0).gt(0)
+        work["_path_pretension"] = (
+            _to_numeric(work[pret_flag_col]).fillna(0).gt(0)
+        )
     else:
         work["_path_pretension"] = work["_psr_pretension"].gt(0)
         warnings.append(
@@ -1009,7 +1054,9 @@ def _prepare_monitoring_contract(
     else:
         work["_path_fu"] = work["_psr_fu"].gt(0)
     if INCIDENT_COURT_COL in work.columns:
-        work["_path_court"] = _to_numeric(work[INCIDENT_COURT_COL]).fillna(0).gt(0)
+        work["_path_court"] = (
+            _to_numeric(work[INCIDENT_COURT_COL]).fillna(0).gt(0)
+        )
     else:
         work["_path_court"] = work["_psr_court"].gt(0)
 
@@ -1018,7 +1065,9 @@ def _prepare_monitoring_contract(
     work["_t0"] = call_dates.fillna(application_dates)
     work["_application_date"] = application_dates.fillna(work["_t0"])
     if work["_t0"].isna().any():
-        raise ValueError("Есть строки без t0: нет даты вызова модели и ДатаЗаявления")
+        raise ValueError(
+            "Есть строки без t0: нет даты вызова модели и ДатаЗаявления"
+        )
 
     calc_date = (
         pd.Timestamp(t_calc).normalize()
@@ -1027,7 +1076,9 @@ def _prepare_monitoring_contract(
     )
     work["_age_days"] = (calc_date - work["_t0"].dt.normalize()).dt.days
     if work["_age_days"].lt(0).any():
-        warnings.append("Есть t0 позже t_calc; age_days для них ограничен нулём.")
+        warnings.append(
+            "Есть t0 позже t_calc; age_days для них ограничен нулём."
+        )
         work["_age_days"] = work["_age_days"].clip(lower=0)
     if work["_age_days"].ge(ULTIMATE_HORIZON_DAYS).any():
         n_old = int(work["_age_days"].ge(ULTIMATE_HORIZON_DAYS).sum())
@@ -1063,7 +1114,9 @@ def _prepare_monitoring_contract(
         "psr_court": psr_columns["court"],
         "n_rows_after_loss_dedupe_removed": str(n_dup_rows),
         "n_writeoff_excluded": str(collapse_stats["n_writeoff_excluded"]),
-        "n_multi_loss_incidents": str(collapse_stats["n_multi_loss_incidents"]),
+        "n_multi_loss_incidents": str(
+            collapse_stats["n_multi_loss_incidents"]
+        ),
         "n_incidents_after_collapse": str(
             collapse_stats["n_incidents_after_collapse"]
         ),
@@ -1180,17 +1233,21 @@ def _summaries(
                 f"Нет филиалов с model и control для горизонта {horizon}"
             )
         weight_total = sum(int(row["n"]) for row in valid_filials)
-        effect = sum(
-            float(row["effect_control_minus_model"]) * int(row["n"])
-            for row in valid_filials
-        ) / weight_total
+        effect = (
+            sum(
+                float(row["effect_control_minus_model"]) * int(row["n"])
+                for row in valid_filials
+            )
+            / weight_total
+        )
         overall = frame.groupby("_group", observed=True)[column].mean()
         effect_rows.append(
             {
                 "horizon": horizon,
                 "effect_per_case": float(effect),
                 "unstratified_effect": float(
-                    overall.get("control", np.nan) - overall.get("model", np.nan)
+                    overall.get("control", np.nan)
+                    - overall.get("model", np.nan)
                 ),
                 "n_weighted": weight_total,
                 "n_filials": len(valid_filials),
@@ -1199,9 +1256,9 @@ def _summaries(
 
     return (
         pd.DataFrame(group_rows),
-        pd.DataFrame(filial_rows).sort_values(["horizon", "filial"]).reset_index(
-            drop=True
-        ),
+        pd.DataFrame(filial_rows)
+        .sort_values(["horizon", "filial"])
+        .reset_index(drop=True),
         pd.DataFrame(effect_rows),
     )
 
@@ -1225,8 +1282,10 @@ def _compliance_a(frame: pd.DataFrame) -> pd.DataFrame:
             {
                 "horizon": "ult",
                 "compliance": status,
-        "n": n,
-                "agreement_share": float(part["_agreement"].mean() * 100) if n else np.nan,
+                "n": n,
+                "agreement_share": float(part["_agreement"].mean() * 100)
+                if n
+                else np.nan,
                 "mean_cost": float(part["Yult"].mean()),
                 "descriptive_only": True,
             }
@@ -1295,7 +1354,7 @@ def _recommended_extra_summary(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _payment_descriptives(frame: pd.DataFrame) -> pd.DataFrame:
-    """Mean/median СуммаПлатежа по группам и Иные затраты при выплате по модели=1."""
+    """Mean/median СуммаПлатежа по группам; Иные затраты: выплата модели=1."""
     rows: list[dict[str, Any]] = []
     for group in ("control", "model"):
         part = frame.loc[frame["_group"].eq(group)]
@@ -1334,23 +1393,35 @@ def _payment_descriptives(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _itt_path_shares(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Доли и количества соглашений / претензий / ФУ / суда на ITT-инцидентах."""
+    """Доли и числа соглашений / претензий / ФУ / суда на ITT-инцидентах."""
     agr = frame["_agreement"].fillna(False).astype(bool)
     pret = (
-        frame["_path_pretension"]
-        if "_path_pretension" in frame.columns
-        else frame["_psr_pretension"].fillna(0).gt(0)
-    ).fillna(False).astype(bool)
+        (
+            frame["_path_pretension"]
+            if "_path_pretension" in frame.columns
+            else frame["_psr_pretension"].fillna(0).gt(0)
+        )
+        .fillna(False)
+        .astype(bool)
+    )
     fu = (
-        frame["_path_fu"]
-        if "_path_fu" in frame.columns
-        else frame["_psr_fu"].fillna(0).gt(0)
-    ).fillna(False).astype(bool)
+        (
+            frame["_path_fu"]
+            if "_path_fu" in frame.columns
+            else frame["_psr_fu"].fillna(0).gt(0)
+        )
+        .fillna(False)
+        .astype(bool)
+    )
     court = (
-        frame["_path_court"]
-        if "_path_court" in frame.columns
-        else frame["_psr_court"].fillna(0).gt(0)
-    ).fillna(False).astype(bool)
+        (
+            frame["_path_court"]
+            if "_path_court" in frame.columns
+            else frame["_psr_court"].fillna(0).gt(0)
+        )
+        .fillna(False)
+        .astype(bool)
+    )
 
     def _row(label: str, mask: pd.Series) -> dict[str, Any]:
         n = int(mask.sum())
@@ -1410,20 +1481,32 @@ def _itt_path_shares(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     for filial, part in frame.groupby("_filial", observed=True):
         agr_f = part["_agreement"].fillna(False).astype(bool)
         pret_f = (
-            part["_path_pretension"]
-            if "_path_pretension" in part.columns
-            else part["_psr_pretension"].fillna(0).gt(0)
-        ).fillna(False).astype(bool)
+            (
+                part["_path_pretension"]
+                if "_path_pretension" in part.columns
+                else part["_psr_pretension"].fillna(0).gt(0)
+            )
+            .fillna(False)
+            .astype(bool)
+        )
         fu_f = (
-            part["_path_fu"]
-            if "_path_fu" in part.columns
-            else part["_psr_fu"].fillna(0).gt(0)
-        ).fillna(False).astype(bool)
+            (
+                part["_path_fu"]
+                if "_path_fu" in part.columns
+                else part["_psr_fu"].fillna(0).gt(0)
+            )
+            .fillna(False)
+            .astype(bool)
+        )
         court_f = (
-            part["_path_court"]
-            if "_path_court" in part.columns
-            else part["_psr_court"].fillna(0).gt(0)
-        ).fillna(False).astype(bool)
+            (
+                part["_path_court"]
+                if "_path_court" in part.columns
+                else part["_psr_court"].fillna(0).gt(0)
+            )
+            .fillna(False)
+            .astype(bool)
+        )
         for label in ("control", "model"):
             mask = part["_group"].eq(label)
             n = int(mask.sum())
@@ -1436,10 +1519,18 @@ def _itt_path_shares(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
                     "n_pretension": int(pret_f[mask].sum()) if n else 0,
                     "n_fu": int(fu_f[mask].sum()) if n else 0,
                     "n_court": int(court_f[mask].sum()) if n else 0,
-                    "agreement_share": float(agr_f[mask].mean()) if n else np.nan,
-                    "pretension_share": float(pret_f[mask].mean()) if n else np.nan,
-                    "fu_incident_share": float(fu_f[mask].mean()) if n else np.nan,
-                    "court_incident_share": float(court_f[mask].mean()) if n else np.nan,
+                    "agreement_share": float(agr_f[mask].mean())
+                    if n
+                    else np.nan,
+                    "pretension_share": float(pret_f[mask].mean())
+                    if n
+                    else np.nan,
+                    "fu_incident_share": float(fu_f[mask].mean())
+                    if n
+                    else np.nan,
+                    "court_incident_share": float(court_f[mask].mean())
+                    if n
+                    else np.nan,
                 }
             )
     filial = pd.DataFrame(filial_rows)
@@ -1447,7 +1538,9 @@ def _itt_path_shares(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         filial["segment"] = pd.Categorical(
             filial["segment"], categories=["control", "model"], ordered=True
         )
-        filial = filial.sort_values(["filial", "segment"]).reset_index(drop=True)
+        filial = filial.sort_values(["filial", "segment"]).reset_index(
+            drop=True
+        )
     return path, filial
 
 
@@ -1534,7 +1627,8 @@ def _attach_agreement_instruments(
         work["_emr_overpay"] = 0.0
         if emr_col is not None:
             warnings.append(
-                "Нет колонки ПереплатаЕМР+(безКВ) — Σ переплаты ЕМР в классах = 0."
+                "Нет колонки ПереплатаЕМР+(безКВ) — "
+                "Σ переплаты ЕМР в классах = 0."
             )
     if dir_amt_col is not None:
         work["_director_limit_amount"] = (
@@ -1544,7 +1638,8 @@ def _attach_agreement_instruments(
         work["_director_limit_amount"] = 0.0
         if dir_col is not None:
             warnings.append(
-                "Нет колонки СогласованнаяСуммаКВ — Σ лимита директора в классах = 0."
+                "Нет колонки СогласованнаяСуммаКВ — "
+                "Σ лимита директора в классах = 0."
             )
     work["_model_rec"] = work["_result"].eq(1)
     work["_instrument_class"] = [
@@ -1588,7 +1683,9 @@ def _instrument_attention_filials(filial: pd.DataFrame) -> pd.DataFrame:
     """Филиалы: доля «без инструментов» в model меньше, чем в control."""
     if filial.empty:
         return pd.DataFrame()
-    none = filial.loc[filial["instrument"].astype(str).eq(INSTRUMENT_NONE)].copy()
+    none = filial.loc[
+        filial["instrument"].astype(str).eq(INSTRUMENT_NONE)
+    ].copy()
     if none.empty:
         return pd.DataFrame()
     wide = none.pivot_table(
@@ -1720,9 +1817,7 @@ def _agreement_instrument_tables(
                     "segment": seg,
                     "instrument": cls,
                     "n": len(sub),
-                    "sum_recommended": float(
-                        sub["_recommended_extra"].sum()
-                    )
+                    "sum_recommended": float(sub["_recommended_extra"].sum())
                     if len(sub)
                     else 0.0,
                     "sum_model_payout": float(
@@ -1753,7 +1848,7 @@ def _agreement_instrument_tables(
                 n = int(mask.sum())
                 sub = spart.loc[mask]
                 cell_seed = sample_seed + zlib.adler32(
-                    f"{filial_s}|{seg}|{cls}".encode("utf-8")
+                    f"{filial_s}|{seg}|{cls}".encode()
                 )
                 filial_rows.append(
                     {
@@ -1796,7 +1891,7 @@ def _agreement_funnel_tables(
     """Воронка: обычное соглашение / с доплатой / без; вызов модели; деньги.
 
     Обычное соглашение = есть соглашение и нет выплаты по модели.
-    Группа 2 = не обычное соглашение (без соглашения или соглашение с доплатой).
+    Группа 2 = не обычное соглашение (без соглашения или с доплатой).
     """
     n_all = len(frame)
     agr = frame["_agreement"].fillna(False).astype(bool)
@@ -1828,11 +1923,25 @@ def _agreement_funnel_tables(
             }
         )
 
-    add_funnel("all", "все заявленные инциденты", pd.Series(True, index=frame.index), base_n=n_all)
-    add_funnel("split", "обычное соглашение (без доплаты по модели)", ordinary, base_n=n_all)
-    add_funnel("split", "соглашение с доплатой по модели", with_topup, base_n=n_all)
+    add_funnel(
+        "all",
+        "все заявленные инциденты",
+        pd.Series(True, index=frame.index),
+        base_n=n_all,
+    )
+    add_funnel(
+        "split",
+        "обычное соглашение (без доплаты по модели)",
+        ordinary,
+        base_n=n_all,
+    )
+    add_funnel(
+        "split", "соглашение с доплатой по модели", with_topup, base_n=n_all
+    )
     add_funnel("split", "без соглашения", no_agr, base_n=n_all)
-    add_funnel("split", "без обычного соглашения (группа 2)", group2, base_n=n_all)
+    add_funnel(
+        "split", "без обычного соглашения (группа 2)", group2, base_n=n_all
+    )
 
     n_g2 = int(group2.sum())
     add_funnel(
@@ -1911,7 +2020,9 @@ def _sample_size_guidance(effects: pd.DataFrame) -> pd.DataFrame:
     effect = float(row["effect_per_case"])
     ci_low = float(row["ci_low"]) if pd.notna(row.get("ci_low")) else np.nan
     ci_high = float(row["ci_high"]) if pd.notna(row.get("ci_high")) else np.nan
-    n_now = float(row["n_weighted"]) if pd.notna(row.get("n_weighted")) else np.nan
+    n_now = (
+        float(row["n_weighted"]) if pd.notna(row.get("n_weighted")) else np.nan
+    )
     half = (
         (ci_high - ci_low) / 2.0
         if pd.notna(ci_low) and pd.notna(ci_high)
@@ -1967,10 +2078,11 @@ def _attention_filials(
     """Филиалы с agreement(control)>agreement(model) или отрицательным ITT."""
     rows: list[dict[str, Any]] = []
     agreement_gap: dict[str, float] = {}
-    if (
-        not filial_paths.empty
-        and {"filial", "segment", "agreement_share"}.issubset(filial_paths.columns)
-    ):
+    if not filial_paths.empty and {
+        "filial",
+        "segment",
+        "agreement_share",
+    }.issubset(filial_paths.columns):
         pivot = (
             filial_paths.pivot_table(
                 observed=False,
@@ -2021,12 +2133,18 @@ def _attention_filials(
         control_share = np.nan
         model_share = np.nan
         if filial_key in agreement_gap or not filial_paths.empty:
-            match = filial_paths.loc[filial_paths["filial"].astype(str).eq(filial_key)]
+            match = filial_paths.loc[
+                filial_paths["filial"].astype(str).eq(filial_key)
+            ]
             if not match.empty:
-                control_row = match.loc[match["segment"].astype(str).eq("control")]
+                control_row = match.loc[
+                    match["segment"].astype(str).eq("control")
+                ]
                 model_row = match.loc[match["segment"].astype(str).eq("model")]
                 if not control_row.empty:
-                    control_share = float(control_row.iloc[0]["agreement_share"])
+                    control_share = float(
+                        control_row.iloc[0]["agreement_share"]
+                    )
                 if not model_row.empty:
                     model_share = float(model_row.iloc[0]["agreement_share"])
         rows.append(
@@ -2035,7 +2153,9 @@ def _attention_filials(
                 "agreement_share_control": control_share,
                 "agreement_share_model": model_share,
                 "agreement_gap_pp": gap,
-                "negative_effect_horizons": ", ".join(negative) if negative else "",
+                "negative_effect_horizons": ", ".join(negative)
+                if negative
+                else "",
                 "min_effect_control_minus_model": (
                     min(effects.values()) if effects else np.nan
                 ),
@@ -2096,7 +2216,9 @@ def _seasonal_scaling(
 ) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     warnings: list[str] = []
     date_col = _resolve_retro_date(retro_df)
-    filial_col = _required_existing(retro_df, RETRO_FILIAL_CANDIDATES, "FILIAL")
+    filial_col = _required_existing(
+        retro_df, RETRO_FILIAL_CANDIDATES, "FILIAL"
+    )
     if date_col is None:
         raise KeyError("Нет даты ретро для сезонной экстраполяции")
     dates = pd.to_datetime(retro_df[date_col], errors="coerce")
@@ -2117,10 +2239,13 @@ def _seasonal_scaling(
         if part["month"].nunique() == 12
     ]
     if complete_years:
-        pilot_source = pilot_source.loc[pilot_source["year"].isin(complete_years)]
+        pilot_source = pilot_source.loc[
+            pilot_source["year"].isin(complete_years)
+        ]
     else:
         warnings.append(
-            "Для сезонности нет полного ретро-года; использованы все доступные годы."
+            "Для сезонности нет полного ретро-года; "
+            "использованы все доступные годы."
         )
     seasonal_counts = (
         pilot_source.groupby(["year", "month"])
@@ -2131,7 +2256,9 @@ def _seasonal_scaling(
     annual_counts = (
         pilot_source.groupby("year").size().rename("n_year").reset_index()
     )
-    seasonal_counts = seasonal_counts.merge(annual_counts, on="year", how="left")
+    seasonal_counts = seasonal_counts.merge(
+        annual_counts, on="year", how="left"
+    )
     seasonal_counts["share"] = (
         seasonal_counts["n_month"] / seasonal_counts["n_year"]
     )
@@ -2168,9 +2295,11 @@ def _seasonal_scaling(
         volume_source = volume_source.loc[
             volume_source["year"].isin(complete_years)
         ]
-    counts = volume_source.groupby(
-        ["year", "is_pilot"]
-    ).size().unstack(fill_value=0)
+    counts = (
+        volume_source.groupby(["year", "is_pilot"])
+        .size()
+        .unstack(fill_value=0)
+    )
     pilot_annual = float(counts.get(True, pd.Series(dtype=float)).mean())
     nonpilot_annual = float(counts.get(False, pd.Series(dtype=float)).mean())
     volume_ratio = nonpilot_annual / pilot_annual if pilot_annual > 0 else 0.0
@@ -2193,7 +2322,8 @@ def _seasonal_scaling(
             "month": month,
             "retro_share": float(shares.loc[month]),
             "observed_coverage": coverage[month],
-            "exposure_contribution": coverage[month] * float(shares.loc[month]),
+            "exposure_contribution": coverage[month]
+            * float(shares.loc[month]),
         }
         for month in range(1, 13)
     ]
@@ -2248,8 +2378,10 @@ def _seasonal_scaling(
                 "annual_pilot_full_ci_high": ci_high * scale_pilot_full,
                 "effect_per_case_nonpilot": effect * risk_ratio,
                 "annual_network_current": effect * scale_network_current,
-                "annual_network_current_ci_low": ci_low * scale_network_current,
-                "annual_network_current_ci_high": ci_high * scale_network_current,
+                "annual_network_current_ci_low": ci_low
+                * scale_network_current,
+                "annual_network_current_ci_high": ci_high
+                * scale_network_current,
                 "annual_network_full": effect * scale_network_full,
                 "annual_network_full_ci_low": ci_low * scale_network_full,
                 "annual_network_full_ci_high": ci_high * scale_network_full,
@@ -2274,16 +2406,15 @@ def _data_quality(
         .sum()
     )
     multiple_psr = (
-        frame[["_psr_pretension", "_psr_fu", "_psr_court"]].gt(0).sum(axis=1) > 1
+        frame[["_psr_pretension", "_psr_fu", "_psr_court"]].gt(0).sum(axis=1)
+        > 1
     )
     metrics = {
         "n_rows": len(frame),
         "n_unique_losses": frame["_loss"].nunique(dropna=False),
         "n_unique_incidents": frame["_incident"].nunique(dropna=False),
         "unit_is_incident": True,
-        "mean_losses_per_incident": float(
-            frame["_n_losses_collapsed"].mean()
-        )
+        "mean_losses_per_incident": float(frame["_n_losses_collapsed"].mean())
         if "_n_losses_collapsed" in frame.columns
         else 1.0,
         "losses_with_multiple_rows": int(duplicate_losses.sum()),
@@ -2292,7 +2423,9 @@ def _data_quality(
         ),
         "exact_duplicate_rows": int(frame.duplicated(keep=False).sum()),
         "payment_raw_sum": float(payment.sum()),
-        "payment_possible_inflation": float(payment.sum() - unique_loss_payment),
+        "payment_possible_inflation": float(
+            payment.sum() - unique_loss_payment
+        ),
         "payment_minus_to_pay_sum": float(
             (frame["_paid_to_date"] - frame["_to_pay"]).sum()
         ),
@@ -2306,7 +2439,10 @@ def _data_quality(
             frame["_observed_psr"].gt(frame["_paid_to_date"]).sum()
         ),
         "max_age_days": int(frame["_age_days"].max()),
-        "observation_start": frame["_application_date"].min().date().isoformat(),
+        "observation_start": frame["_application_date"]
+        .min()
+        .date()
+        .isoformat(),
         "observation_end": frame["_application_date"].max().date().isoformat(),
         "n_model": int(frame["_group"].eq("model").sum()),
         "n_control": int(frame["_group"].eq("control").sum()),
@@ -2387,6 +2523,44 @@ def estimate_monitoring_effect(
     bootstrap_n_jobs: int | None = -1,
 ) -> MonitoringEffectResult:
     """Выполнить ITT, compliance-сценарии, CI и сезонную экстраполяцию."""
+    priors = compute_terminal_priors(
+        retro_df,
+        pilot_filials=PILOT_FILIALS,
+        lookback_years=lookback_years,
+        as_of=retro_as_of,
+    )
+    return _estimate_monitoring_effect(
+        monitoring_df,
+        retro_df,
+        priors=priors,
+        t_calc=t_calc,
+        residual_share=residual_share,
+        discount_rate=discount_rate,
+        lookback_years=lookback_years,
+        retro_as_of=retro_as_of,
+        bootstrap_iterations=bootstrap_iterations,
+        bootstrap_compliance_iterations=bootstrap_compliance_iterations,
+        bootstrap_seed=bootstrap_seed,
+        bootstrap_n_jobs=bootstrap_n_jobs,
+    )
+
+
+def _estimate_monitoring_effect(
+    monitoring_df: pd.DataFrame,
+    retro_df: pd.DataFrame,
+    *,
+    priors: TerminalRetroPriors,
+    t_calc: str | pd.Timestamp | None = None,
+    residual_share: float = 0.07,
+    discount_rate: float = 0.12,
+    lookback_years: float | None = 2.0,
+    retro_as_of: str | pd.Timestamp | None = RETRO_AS_OF_DEFAULT,
+    bootstrap_iterations: int = 1000,
+    bootstrap_compliance_iterations: int = 200,
+    bootstrap_seed: int = 42,
+    bootstrap_n_jobs: int | None = -1,
+) -> MonitoringEffectResult:
+    """Та же оценка с заранее рассчитанными терминальными priors."""
     if not 0 <= residual_share <= 1:
         raise ValueError("residual_share должен быть в [0, 1]")
     if discount_rate <= -1:
@@ -2397,12 +2571,6 @@ def estimate_monitoring_effect(
         t_calc=t_calc,
     )
     pilot_filials = PILOT_FILIALS
-    priors = compute_terminal_priors(
-        retro_df,
-        pilot_filials=pilot_filials,
-        lookback_years=lookback_years,
-        as_of=retro_as_of,
-    )
     current = _add_outcomes(
         current,
         priors.pilot,
@@ -2430,7 +2598,9 @@ def estimate_monitoring_effect(
     recommended_extra_summary = _recommended_extra_summary(current)
     payment_descriptives = _payment_descriptives(current)
     sample_size_guidance = _sample_size_guidance(effects)
-    agreement_funnel, agreement_funnel_money = _agreement_funnel_tables(current)
+    agreement_funnel, agreement_funnel_money = _agreement_funnel_tables(
+        current
+    )
     (
         agreement_instruments,
         agreement_instruments_money,
@@ -2488,7 +2658,9 @@ def estimate_monitoring_effect(
         "Масштабирование на сеть является сценарным, а не экспериментальным."
     )
     missing_strata = set(current["_filial"].astype(str)) - set(
-        filial_effects.dropna(subset=["effect_control_minus_model"])["filial"].astype(str)
+        filial_effects.dropna(subset=["effect_control_minus_model"])[
+            "filial"
+        ].astype(str)
     )
     if missing_strata:
         warnings.append(
@@ -2504,7 +2676,8 @@ def estimate_monitoring_effect(
         )
     if int(quality["losses_with_multiple_rows"]) > 0:
         warnings.append(
-            "Есть повторяющиеся номера убытков. Они не удалены согласно контракту."
+            "Есть повторяющиеся номера убытков. "
+            "Они не удалены согласно контракту."
         )
     if int(quality["payment_to_pay_mismatch_rows"]) > 0:
         warnings.append(
@@ -2518,7 +2691,8 @@ def estimate_monitoring_effect(
     attention = _attention_filials(filial_paths, filial_effects)
     if not attention.empty:
         warnings.append(
-            "Филиалы на внимании (agreement control>model и/или отрицательный ITT): "
+            "Филиалы на внимании "
+            "(agreement control>model и/или отрицательный ITT): "
             + ", ".join(attention["filial"].astype(str).tolist())
         )
 
@@ -2564,23 +2738,23 @@ def estimate_monitoring_effect(
 
 
 __all__ = [
-    "build_synthetic_claims_excel",
-    "collapse_monitoring_to_incident",
     "COURT_FEE_DEFAULT",
-    "dedupe_monitoring_by_loss",
     "FU_FEE_DEFAULT",
-    "GroupRetroPriors",
     "HORIZONS",
     "HORIZON_SPECS",
-    "ULTIMATE_HORIZON_DAYS",
-    "AgreementInstrumentsResult",
-    "MonitoringEffectResult",
     "PILOT_FILIALS",
-    "RETRO_AS_OF_DEFAULT",
     "RESULT_OUT_OF_MODEL",
-    "TerminalRetroPriors",
+    "RETRO_AS_OF_DEFAULT",
+    "ULTIMATE_HORIZON_DAYS",
     "VITRINA_TABLE_DEFAULT",
+    "AgreementInstrumentsResult",
+    "GroupRetroPriors",
+    "MonitoringEffectResult",
+    "TerminalRetroPriors",
+    "build_synthetic_claims_excel",
+    "collapse_monitoring_to_incident",
     "compute_terminal_priors",
+    "dedupe_monitoring_by_loss",
     "estimate_agreement_instruments",
     "estimate_monitoring_effect",
     "filter_retro_lookback",

@@ -2,8 +2,8 @@
 
 Поток:
   1) SELECT из oisuu81_t_MatemModelsLogs (РезультатПроверки = -1) — с начала
-     истории ошибок модели в источнике (MIN(ДатаПроверки)); ``errors_lookback_days``
-     работает как перекрытие, если MIN узнать нельзя
+     истории ошибок модели в источнике (MIN(ДатаПроверки));
+     ``errors_lookback_days`` работает как перекрытие, если MIN узнать нельзя
   2) нормализация колонок + fingerprint traceback
   3) дневная агрегация count по модели × fingerprint
   4) append в Motor (guard: run_date/stem/slot/model_version/error_fingerprint
@@ -11,6 +11,7 @@
 
 Synthetic — только в local/synthetic/run_errors.py.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -27,12 +28,13 @@ from sqlalchemy.engine import Engine
 _PIPELINE_ROOT = Path(__file__).resolve().parent
 if str(_PIPELINE_ROOT) not in sys.path:
     sys.path.insert(0, str(_PIPELINE_ROOT))
-import _bootstrap_path  # noqa: F401 — monorepo + standalone GitLab clone
+# Bootstrap supports both the monorepo and standalone GitLab clone.
+import _bootstrap_path  # noqa: E402, F401
 
-from pipeline.config import DEFAULT_DRIFT_MODELS
-from pipeline.settings import Settings, load_settings
-from pipeline.db import connect_oisuu
-from pipeline.write_sql import get_engine, write_append_guarded
+from pipeline.config import DEFAULT_DRIFT_MODELS  # noqa: E402
+from pipeline.db import connect_oisuu  # noqa: E402
+from pipeline.settings import Settings, load_settings  # noqa: E402
+from pipeline.write_sql import get_engine, write_append_guarded  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger("errors")
@@ -52,10 +54,14 @@ def errors_kind_meta(model_kind: str) -> dict[str, str]:
             "stem": stem,
             "model_label": str(main.get("label") or stem),
         }
-    return {"slot": "", "stem": kind or "unknown", "model_label": kind or "unknown"}
+    return {
+        "slot": "",
+        "stem": kind or "unknown",
+        "model_label": kind or "unknown",
+    }
 
 
-# --- нормализация текста ошибки для fingerprint (пути/адреса не должны плодить ключи) ---
+# Нормализация fingerprint: пути/адреса не должны плодить ключи.
 _RE_FILE_LINE = re.compile(r'File "[^"]+", line \d+', re.IGNORECASE)
 _RE_LINE_NO = re.compile(r", line \d+")
 _RE_HEX_ADDR = re.compile(r"0x[0-9a-fA-F]+")
@@ -70,24 +76,31 @@ _REQUIRED_ANY = (
 
 
 def traceback_head(text: str, max_len: int = 180) -> str:
-    """Короткий «заголовок» ошибки для Grafana (последняя осмысленная строка)."""
+    """Заголовок ошибки для Grafana: последняя осмысленная строка."""
     if text is None or (isinstance(text, float) and pd.isna(text)):
         return "Ответа нет."
     raw = str(text).strip()
     if not raw:
         return "Ответа нет."
-    lines = [ln.strip() for ln in raw.replace("\r\n", "\n").split("\n") if ln.strip()]
+    lines = [
+        ln.strip()
+        for ln in raw.replace("\r\n", "\n").split("\n")
+        if ln.strip()
+    ]
     head = lines[-1] if lines else "Ответа нет."
     # Ищем снизу строку с Error/Exception или «тип: сообщение»
     for ln in reversed(lines):
-        if re.search(r"Error|Exception|Traceback", ln, re.IGNORECASE) or ":" in ln:
+        if (
+            re.search(r"Error|Exception|Traceback", ln, re.IGNORECASE)
+            or ":" in ln
+        ):
             head = ln
             break
     return head[:max_len]
 
 
 def traceback_fingerprint(text: str) -> str:
-    """Стабильный короткий hash traceback без абсолютных путей и адресов памяти."""
+    """Короткий hash traceback без абсолютных путей и адресов памяти."""
     if text is None or (isinstance(text, float) and pd.isna(text)):
         return "empty"
     raw = str(text)
@@ -97,7 +110,9 @@ def traceback_fingerprint(text: str) -> str:
     norm = _RE_WS.sub(" ", norm).strip().lower()
     if not norm:
         return "empty"
-    return hashlib.sha1(norm.encode("utf-8", errors="replace")).hexdigest()[:12]
+    return hashlib.sha1(norm.encode("utf-8", errors="replace")).hexdigest()[
+        :12
+    ]
 
 
 def _error_kinds(settings: Settings) -> tuple[str, ...]:
@@ -126,7 +141,9 @@ def _source_min_check_date(settings: Settings) -> date | None:
     finally:
         conn.close()
     value = df["min_date"].iloc[0] if len(df) else None
-    return None if value is None or pd.isna(value) else pd.Timestamp(value).date()
+    return (
+        None if value is None or pd.isna(value) else pd.Timestamp(value).date()
+    )
 
 
 def _last_stored_run_date(engine: Engine, settings: Settings) -> date | None:
@@ -138,10 +155,13 @@ def _last_stored_run_date(engine: Engine, settings: Settings) -> date | None:
     try:
         with engine.connect() as conn:
             value = conn.execute(sql).scalar()
-    except Exception as exc:  # noqa: BLE001 — таблицу создаёт ensure_monitoring_tables
+    # Таблицу создаёт ensure_monitoring_tables.
+    except Exception as exc:  # noqa: BLE001
         logger.warning("errors: MAX(run_date) недоступен (%s)", exc)
         return None
-    return None if value is None or pd.isna(value) else pd.Timestamp(value).date()
+    return (
+        None if value is None or pd.isna(value) else pd.Timestamp(value).date()
+    )
 
 
 def _resolve_since(
@@ -151,7 +171,7 @@ def _resolve_since(
     overlap_days: int,
     today: date,
 ) -> date:
-    """Начало выгрузки: вся история ошибок, а без MIN — с последнего дня с перекрытием."""
+    """Вся история ошибок; без MIN — последний день с перекрытием."""
     overlap = timedelta(days=max(int(overlap_days), 0))
     if source_min is not None:
         return source_min
@@ -160,12 +180,14 @@ def _resolve_since(
     return today - overlap
 
 
-def load_errors_frame(settings: Settings, *, since: date | None = None) -> pd.DataFrame:
+def load_errors_frame(
+    settings: Settings, *, since: date | None = None
+) -> pd.DataFrame:
     """Боевая выгрузка ошибок из OISUU.
 
     ``РезультатПроверки = -1`` — сбой/ошибка модели (не успешный score).
-    ``since`` — начало окна (по умолчанию: с начала истории ошибок в источнике).
-    Фильтр ``ВидМодели``: ``ERRORS_MODEL_KINDS`` или default «Сутяжность» (main).
+    ``since`` — начало окна (по умолчанию: вся история ошибок в источнике).
+    ``ВидМодели``: ``ERRORS_MODEL_KINDS`` или default «Сутяжность» (main).
     """
     kinds = _error_kinds(settings)
     if since is None:
@@ -232,18 +254,34 @@ def _normalize_raw(df: pd.DataFrame) -> pd.DataFrame:
         "LossProcess": "loss_process",
         "РезультатПроверки": "check_result",
     }
-    work = work.rename(columns={k: v for k, v in rename.items() if k in work.columns})
+    work = work.rename(
+        columns={k: v for k, v in rename.items() if k in work.columns}
+    )
     if "checked_at" not in work.columns and "run_date" in work.columns:
         work["checked_at"] = work["run_date"]
     if "checked_at" not in work.columns:
-        raise ValueError("errors frame needs checked_at or ДатаПроверки / run_date")
+        raise ValueError(
+            "errors frame needs checked_at or ДатаПроверки / run_date"
+        )
     work["checked_at"] = pd.to_datetime(work["checked_at"], errors="coerce")
+    rows_before = len(work)
+    work = work.loc[work["checked_at"].notna()].copy()
+    if len(work) != rows_before:
+        logger.warning(
+            "errors invalid checked_at dropped || rows=%s->%s || shape=%s",
+            rows_before,
+            len(work),
+            work.shape,
+        )
     work["run_date"] = work["checked_at"].dt.date
     if "error_text" not in work.columns:
         raise ValueError("errors frame needs error_text or ОписаниеОшибки")
     work["error_text"] = work["error_text"].fillna("").astype(str)
-    work.loc[work["error_text"].str.strip() == "", "error_text"] = "Ответа нет."
-    # stem/slot/label — из ВидМодели через DEFAULT_DRIFT_MODELS (не копируем kind в stem)
+    work.loc[work["error_text"].str.strip() == "", "error_text"] = (
+        "Ответа нет."
+    )
+    # stem/slot/label — из ВидМодели через DEFAULT_DRIFT_MODELS.
+    # Не копируем kind в stem.
     if "model_kind" not in work.columns:
         work["model_kind"] = "unknown"
     work["model_kind"] = work["model_kind"].fillna("unknown").astype(str)
@@ -263,24 +301,29 @@ def _normalize_raw(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def aggregate_errors(df: pd.DataFrame) -> pd.DataFrame:
-    """Дневные счётчики: модель × fingerprint (зерно таблицы Querulus_errors)."""
+    """Дневные счётчики по точному guard-ключу таблицы Querulus_errors."""
     work = _normalize_raw(df)
     return (
-        work.groupby(
+        work.sort_values(
+            ["error_head", "model_label", "model_kind"], kind="stable"
+        )
+        .groupby(
             [
                 "run_date",
                 "stem",
                 "slot",
-                "model_label",
-                "model_kind",
                 "model_version",
                 "error_fingerprint",
-                "error_head",
             ],
             dropna=False,
         )
-        .size()
-        .reset_index(name="count")
+        .agg(
+            model_label=("model_label", "first"),
+            model_kind=("model_kind", "first"),
+            error_head=("error_head", "first"),
+            count=("error_fingerprint", "size"),
+        )
+        .reset_index()
         .sort_values(["run_date", "count"], ascending=[True, False])
         .reset_index(drop=True)
     )
@@ -289,16 +332,30 @@ def aggregate_errors(df: pd.DataFrame) -> pd.DataFrame:
 def main() -> int:
     """Точка входа make automl / python errors.py."""
     settings = load_settings()
-    logger.info("errors ← OISUU MatemModelsLogs → %s.%s", settings.schema, settings.table_errors)
+    logger.info(
+        "errors ← OISUU MatemModelsLogs → %s.%s",
+        settings.schema,
+        settings.table_errors,
+    )
     engine = get_engine(settings.grafana_sqlalchemy_url)
+    today = datetime.now().date()
     since = _resolve_since(
         source_min=_source_min_check_date(settings),
         last_run=_last_stored_run_date(engine, settings),
         overlap_days=settings.errors_lookback_days,
-        today=datetime.now().date(),
+        today=today,
     )
     raw = load_errors_frame(settings, since=since)
     daily = aggregate_errors(raw)
+    # Только завершённые дни: guard фиксирует счётчики при первом append.
+    rows_before = len(daily)
+    daily = daily.loc[daily["run_date"] < today].copy()
+    logger.info(
+        "errors completed days || rows=%s->%s || shape=%s",
+        rows_before,
+        len(daily),
+        daily.shape,
+    )
     # guard: повторный прогон того же дня не дублирует строки
     n = write_append_guarded(
         daily,

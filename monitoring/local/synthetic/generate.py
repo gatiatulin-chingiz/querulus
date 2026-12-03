@@ -13,6 +13,7 @@ Models mirror integration/results/models.json:
 
 Only matched (stem, slot) pairs — no cross products.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -75,7 +76,7 @@ _TRACEBACKS = (
 
 
 def generate_errors(n_days: int = 7, seed: int = 42) -> pd.DataFrame:
-    """Rows shaped like oisuu81_t_MatemModelsLogs (only РезультатПроверки = -1)."""
+    """Rows like oisuu81_t_MatemModelsLogs with РезультатПроверки = -1."""
     rng = np.random.default_rng(seed)
     today = date.today()
     rows = []
@@ -130,12 +131,16 @@ def generate_features(
                     "slot": model["slot"],
                     "model_label": model["label"],
                     "track": track,
-                    "AMOUNT_REPAIR": rng.normal(45000, 12000, n_per).clip(1000),
+                    "AMOUNT_REPAIR": rng.normal(45000, 12000, n_per).clip(
+                        1000
+                    ),
                     "APPLICANT_AGE": rng.integers(18, 75, n_per),
                     "VICTIM_VEHICLE_AGE": rng.integers(0, 25, n_per),
                     "APPLY_DELAY": rng.integers(0, 60, n_per),
                     "FILIAL": rng.choice(FILIALS, n_per),
-                    "APPLICANT_FORM": rng.choice(FORMS, n_per, p=[0.7, 0.2, 0.1]),
+                    "APPLICANT_FORM": rng.choice(
+                        FORMS, n_per, p=[0.7, 0.2, 0.1]
+                    ),
                 }
             )
             prod = pd.DataFrame(
@@ -144,7 +149,9 @@ def generate_features(
                     "slot": model["slot"],
                     "model_label": model["label"],
                     "track": track,
-                    "AMOUNT_REPAIR": rng.normal(52000, 15000, n_prod_per).clip(1000),
+                    "AMOUNT_REPAIR": rng.normal(52000, 15000, n_prod_per).clip(
+                        1000
+                    ),
                     "APPLICANT_AGE": rng.integers(18, 80, n_prod_per),
                     "VICTIM_VEHICLE_AGE": rng.integers(0, 30, n_prod_per),
                     "APPLY_DELAY": rng.integers(0, 90, n_prod_per),
@@ -163,9 +170,12 @@ def generate_features(
     )
 
 
-def generate_fin_effect_inputs(seed: int = 42) -> tuple[pd.DataFrame, pd.DataFrame]:
+def generate_fin_effect_inputs(
+    seed: int = 42,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Витрины для querulus.fin_effect (не готовый weekly)."""
-    # builders живут в local-обёртке run_fin_effect (не тащим их в боевой pipeline)
+    # builders живут в local-обёртке run_fin_effect,
+    # не тащим их в боевой pipeline.
     import sys
 
     synth = Path(__file__).resolve().parent
@@ -180,7 +190,7 @@ def generate_fin_effect_inputs(seed: int = 42) -> tuple[pd.DataFrame, pd.DataFra
 
 
 def _atomic_csv(df: pd.DataFrame, path: Path) -> None:
-    """Write via temp file to avoid empty/partial CSV on concurrent generators."""
+    """Use a temp file to avoid partial CSV from concurrent generators."""
     tmp = path.with_suffix(path.suffix + ".tmp")
     df.to_csv(tmp, index=False)
     tmp.replace(path)

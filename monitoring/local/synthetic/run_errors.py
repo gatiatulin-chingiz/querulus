@@ -1,4 +1,5 @@
 """Local-only: synthetic errors → pipeline aggregate + Motor write."""
+
 from __future__ import annotations
 
 import logging
@@ -13,9 +14,9 @@ _MONITORING = _SYNTH.parents[1]
 if str(_MONITORING) not in sys.path:
     sys.path.insert(0, str(_MONITORING))
 
-from pipeline.settings import load_settings
-from pipeline.errors import aggregate_errors
-from pipeline.write_sql import get_engine, write_append_guarded
+from pipeline.errors import aggregate_errors  # noqa: E402
+from pipeline.settings import load_settings  # noqa: E402
+from pipeline.write_sql import get_engine, write_append_guarded  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger("local.errors")
@@ -38,9 +39,7 @@ def _load_synthetic(data_dir: Path) -> pd.DataFrame:
 
 
 def main() -> int:
-    data_dir = Path(
-        os.environ.get("SYNTHETIC_DATA_DIR", str(_SYNTH / "data"))
-    )
+    data_dir = Path(os.environ.get("SYNTHETIC_DATA_DIR", str(_SYNTH / "data")))
     settings = load_settings()
     raw = _load_synthetic(data_dir)
     daily = aggregate_errors(raw)

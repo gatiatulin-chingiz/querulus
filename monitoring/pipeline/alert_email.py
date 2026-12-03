@@ -12,6 +12,7 @@ SMTP через stdlib + pretty_html_table (без библиотечного ``
   ALERT_DRY_RUN=1 — build mail + save HTML, skip SMTP
   ALERT_RESULTS_DIR — каталог для email.html
 """
+
 from __future__ import annotations
 
 import logging
@@ -23,6 +24,7 @@ import tempfile
 from dataclasses import dataclass
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from html import escape
 from pathlib import Path
 
 import pandas as pd
@@ -32,10 +34,10 @@ from sqlalchemy import text
 _PIPELINE_ROOT = Path(__file__).resolve().parent
 if str(_PIPELINE_ROOT) not in sys.path:
     sys.path.insert(0, str(_PIPELINE_ROOT))
-import _bootstrap_path  # noqa: F401 — monorepo + standalone GitLab clone
+import _bootstrap_path  # noqa: E402, F401 — monorepo + standalone GitLab clone
 
-from pipeline.settings import load_settings
-from pipeline.write_sql import get_engine
+from pipeline.settings import Settings, load_settings  # noqa: E402 — bootstrap
+from pipeline.write_sql import get_engine  # noqa: E402 — bootstrap
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger("alert_email")
@@ -74,68 +76,11 @@ class _EmailEnvConfig:
     results_path: str
 
 
-class _HtmlMail:
-    """Минимальный HTML-mail без библиотеки (smtplib + pretty_html_table)."""
-
-    _BODY_START = (
-        "<html><head><meta charset=\"utf-8\"><style>"
-        "p,font{font-family:sans-serif,'Times New Roman',Times,serif;}"
-        "</style></head><body>"
-    )
-
-    def __init__(self, config: _EmailEnvConfig) -> None:
-        self.config = config
-        self.msg = MIMEMultipart()
-        self.subject = ""
-        self.body = self._BODY_START
-        self.signature = (
-            "<p><strong><br />С уважением,<br />Искусственный Интеллект</strong></p>"
-        )
-
-    def add_email_subject(self, subject: str) -> None:
-        self.subject = subject
-
-    def add_text(self, text: str, n_line_breaks: int = 0) -> None:
-        self.body += (
-            "<font>"
-            + text.replace("\n", "<br>")
-            + "</font>"
-            + "<br>" * n_line_breaks
-        )
-
-    def add_pandas_table(self, table: pd.DataFrame, *, params: dict | None = None) -> None:
-        self.body += build_table(table, color="blue_dark", **(params or {}))
-
-    def save_html(self) -> Path:
-        html = self.body + self.signature + "</body></html>"
-        out = Path(self.config.results_path) / "email.html"
-        out.write_text(html, encoding="utf-8")
-        return out
-
-    def send(self) -> None:
-        self.body = self.body + self.signature
-        self.msg["From"] = self.config.email_sender
-        self.msg["To"] = "; ".join(self.config.email_receivers)
-        self.msg["Subject"] = self.subject
-        self.msg.attach(MIMEText(self.body, "html"))
-        with smtplib.SMTP(
-            host=self.config.email_smtp_server, port=self.config.email_port
-        ) as server:
-            server.starttls(context=ssl._create_unverified_context())
-            server.login(self.config.email_login, self.config.email_pass)
-            server.sendmail(
-                self.config.email_sender,
-                self.config.email_receivers,
-                self.msg.as_string(),
-            )
-
-
 class QuerulusDriftAlertMail:
     """Weekly DataDrift digest for Querulus."""
 
     def __init__(self, config: _EmailEnvConfig) -> None:
         self.config = config
-        self.mail = _HtmlMail(config)
 
     def send_report(
         self,
@@ -144,51 +89,95 @@ class QuerulusDriftAlertMail:
         psi_threshold: float,
         dry_run: bool = False,
     ) -> None:
-        self.mail.add_email_subject("Querulus Monitoring (weekly)")
-        self.mail.add_text(
-            "Еженедельный отчёт по мониторингу модели сутяжничества",
-            n_line_breaks=2,
-        )
-        self.mail.add_text(
-            "Произведён расчёт датадрифта (полный train, фичи cf∪rg) "
-            "по отношению к train-датасету.",
-            n_line_breaks=1,
-        )
+        body = [
+            (
+                '<html><head><meta charset="utf-8"><style>'
+                "p,font{font-family:sans-serif,'Times New Roman',Times,serif;}"
+                "</style></head><body>"
+            ),
+            (
+                "<font>Еженедельный отчёт по мониторингу модели сутяжничества"
+                "</font><br><br>"
+            ),
+            (
+                "<font>Произведён расчёт датадрифта "
+                "(полный train, фичи cf∪rg) "
+                "по отношению к train-датасету.</font><br>"
+            ),
+        ]
         run_date = ""
-        if drift_df is not None and not drift_df.empty and "date" in drift_df.columns:
+        if (
+            drift_df is not None
+            and not drift_df.empty
+            and "date" in drift_df.columns
+        ):
             run_date = str(drift_df["date"].iloc[0])
-        self.mail.add_text(
+        summary = (
             "Дрифт за последний прогон"
             + (f" ({run_date})" if run_date else "")
-            + f", PSI > {psi_threshold}:",
-            n_line_breaks=1,
+            + f", PSI > {psi_threshold}:"
         )
+        body.append(f"<font>{escape(summary)}</font><br>")
         table = self._prepare_drift_df(drift_df, psi_threshold=psi_threshold)
-        if table.empty:
-            self.mail.add_text(
-                "В последнем прогоне признаков с PSI выше порога нет.",
-                n_line_breaks=1,
+        if drift_df is None or drift_df.empty or "PSI" not in drift_df.columns:
+            body.append(
+                "<font>В последнем прогоне метрики датадрифта отсутствуют."
+                "</font><br>"
+            )
+        elif table.empty:
+            body.append(
+                "<font>В последнем прогоне признаков с PSI выше порога нет."
+                "</font><br>"
             )
         else:
-            self.mail.add_pandas_table(
-                table,
-                params=dict(
-                    text_align="right", font_family="sans-serif", width="180px"
-                ),
+            body.append(
+                build_table(
+                    table,
+                    color="blue_dark",
+                    text_align="right",
+                    font_family="sans-serif",
+                    width="180px",
+                )
             )
-        self.mail.add_text(
-            "PSI (Population Stability Index): изменение распределения данных.",
-            n_line_breaks=1,
+        body.extend(
+            [
+                (
+                    "<font>PSI (Population Stability Index): "
+                    "изменение распределения данных.</font><br>"
+                ),
+                (
+                    "<font>KL (Kullback–Leibler Divergence): "
+                    "различие между распределениями.</font><br>"
+                ),
+                (
+                    "<p><strong><br />С уважением,<br />"
+                    "Искусственный Интеллект</strong></p>"
+                ),
+                "</body></html>",
+            ]
         )
-        self.mail.add_text(
-            "KL (Kullback–Leibler Divergence): различие между распределениями.",
-            n_line_breaks=1,
-        )
+        html = "".join(body)
         if dry_run:
-            path = self.mail.save_html()
+            path = Path(self.config.results_path) / "email.html"
+            path.write_text(html, encoding="utf-8")
             logger.info("ALERT_DRY_RUN=1 — SMTP skipped, html in %s", path)
             return
-        self.mail.send()
+
+        msg = MIMEMultipart()
+        msg["From"] = self.config.email_sender
+        msg["To"] = "; ".join(self.config.email_receivers)
+        msg["Subject"] = "Querulus Monitoring (weekly)"
+        msg.attach(MIMEText(html, "html", "utf-8"))
+        with smtplib.SMTP(
+            host=self.config.email_smtp_server, port=self.config.email_port
+        ) as server:
+            server.starttls(context=ssl._create_unverified_context())
+            server.login(self.config.email_login, self.config.email_pass)
+            server.sendmail(
+                self.config.email_sender,
+                self.config.email_receivers,
+                msg.as_string(),
+            )
 
     def _prepare_drift_df(
         self, df: pd.DataFrame, *, psi_threshold: float
@@ -215,8 +204,7 @@ class QuerulusDriftAlertMail:
         )
 
 
-def _load_email_config() -> _EmailEnvConfig:
-    settings = load_settings()
+def _load_email_config(settings: Settings) -> _EmailEnvConfig:
     receivers = list(settings.email_receivers)
     if not receivers:
         raise ValueError(
@@ -225,9 +213,15 @@ def _load_email_config() -> _EmailEnvConfig:
 
     login = os.environ.get("EMAIL_LOGIN", "").strip()
     password = os.environ.get("EMAIL_PASSWORD", "").strip()
-    dry = os.environ.get("ALERT_DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
+    dry = os.environ.get("ALERT_DRY_RUN", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
     if not dry and (not login or not password):
-        raise ValueError("Set EMAIL_LOGIN and EMAIL_PASSWORD (or ALERT_DRY_RUN=1)")
+        raise ValueError(
+            "Set EMAIL_LOGIN and EMAIL_PASSWORD (or ALERT_DRY_RUN=1)"
+        )
 
     results = Path(
         os.environ.get(
@@ -238,7 +232,9 @@ def _load_email_config() -> _EmailEnvConfig:
     results.mkdir(parents=True, exist_ok=True)
 
     return _EmailEnvConfig(
-        email_smtp_server=os.environ.get("EMAIL_SMTP_SERVER", EMAIL_SMTP_SERVER).strip()
+        email_smtp_server=os.environ.get(
+            "EMAIL_SMTP_SERVER", EMAIL_SMTP_SERVER
+        ).strip()
         or EMAIL_SMTP_SERVER,
         email_port=int(
             os.environ.get("EMAIL_PORT", str(EMAIL_PORT)) or str(EMAIL_PORT)
@@ -252,16 +248,16 @@ def _load_email_config() -> _EmailEnvConfig:
     )
 
 
-def _fetch_latest_drift() -> pd.DataFrame:
+def _fetch_latest_drift(settings: Settings) -> pd.DataFrame:
     """Только строки с максимальным date в Querulus_DataDrift."""
-    settings = load_settings()
     engine = get_engine(settings.grafana_sqlalchemy_url)
     sql = text(
         f"""
         SELECT *
         FROM [{settings.schema}].[{settings.table_drift}]
         WHERE [date] = (
-            SELECT MAX([date]) FROM [{settings.schema}].[{settings.table_drift}]
+            SELECT MAX([date])
+            FROM [{settings.schema}].[{settings.table_drift}]
         )
         """
     )
@@ -278,11 +274,15 @@ def _fetch_latest_drift() -> pd.DataFrame:
 
 
 def main() -> int:
-    dry = os.environ.get("ALERT_DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
     try:
         settings = load_settings()
-        drift = _fetch_latest_drift()
-        mail = QuerulusDriftAlertMail(config=_load_email_config())
+        dry = os.environ.get("ALERT_DRY_RUN", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        drift = _fetch_latest_drift(settings)
+        mail = QuerulusDriftAlertMail(config=_load_email_config(settings))
         mail.send_report(
             drift,
             psi_threshold=settings.psi_threshold,

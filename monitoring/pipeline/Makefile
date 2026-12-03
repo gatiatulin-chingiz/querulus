@@ -21,6 +21,8 @@ export PYTHONPATH := $(PIPE):$(PIPE)/..:$(PIPE)/src:$(PIPE)/../..:$(PIPE)/../../
 export PIP_DEFAULT_TIMEOUT ?= 300
 PIP_EXTRA := --extra-index-url https://repo.vsk.ru/repository/pipdiligence/simple --trusted-host repo.vsk.ru --default-timeout=$(PIP_DEFAULT_TIMEOUT)
 
+.PHONY: venv fetch test tables errors datadrift fin_effect alert_email automl push clean
+
 # Создать виртуальное окружение и поставить зависимости с VSK PyPI
 venv:
 	echo $@ processing...
@@ -45,7 +47,7 @@ fetch:
 # Быстрая проверка синтаксиса без хождения в БД
 test:
 	@echo "Running syntax checks..."
-	./venv/bin/python3 -m py_compile _bootstrap_path.py config.py settings.py db.py hadoop_extractor.py write_sql.py ensure_tables.py errors.py datadrift.py fin_effect.py alert_email.py
+	./venv/bin/python3 -m py_compile _bootstrap_path.py config.py settings.py db.py hadoop_extractor.py write_sql.py ensure_tables.py errors.py drift_metrics.py datadrift.py fin_effect.py alert_email.py
 	@echo "Syntax checks passed."
 
 # Создать Querulus_* таблицы на Motor (IF NOT EXISTS; БД/schema не трогаем)

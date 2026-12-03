@@ -1,4 +1,5 @@
 """Три HTML по финансовому эффекту: план, расчёт, заключение."""
+
 from __future__ import annotations
 
 import base64
@@ -45,7 +46,7 @@ def export_run_dir(
     data_dir: str | Path,
     stamp: str | None = None,
 ) -> Path:
-    """Папка одного прогона: ``data_dir/<stamp>/`` (создаётся при необходимости)."""
+    """Папка прогона: ``data_dir/<stamp>/`` (создать при необходимости)."""
     export_stamp = stamp or report_export_stamp()
     path = Path(data_dir) / export_stamp
     path.mkdir(parents=True, exist_ok=True)
@@ -55,7 +56,8 @@ def export_run_dir(
 def dated_artifact_names(stamp: str | None = None) -> dict[str, str]:
     """Имена артефактов одного прогона внутри ``data/<stamp>/``.
 
-    Общие файлы (snapshots, weekly HTML) лежат в корне ``data/`` и сюда не входят.
+    Общие файлы (snapshots, weekly HTML) лежат в корне ``data/``
+    и сюда не входят.
     Аргумент ``stamp`` сохранён для совместимости и на имена не влияет.
     """
     _ = stamp
@@ -66,6 +68,7 @@ def dated_artifact_names(stamp: str | None = None) -> dict[str, str]:
         "audit": "fin_effect_audit.xlsx",
         "error": "fin_effect_error.html",
     }
+
 
 _CSS = """
 :root {
@@ -243,7 +246,7 @@ mark.mark-new,
   .eq { white-space:normal; }
   .kv th { width:40%; }
 }
-"""
+"""  # noqa: E501
 
 
 def _fmt_number(value: Any) -> str:
@@ -252,7 +255,9 @@ def _fmt_number(value: Any) -> str:
         return ""
     if isinstance(value, (bool, np.bool_)):
         return "true" if bool(value) else "false"
-    if isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_)):
+    if isinstance(value, (int, np.integer)) and not isinstance(
+        value, (bool, np.bool_)
+    ):
         return f"{int(value):,}".replace(",", " ")
     if isinstance(value, (float, np.floating)):
         number = float(value)
@@ -266,7 +271,9 @@ def _fmt_number(value: Any) -> str:
 
 def _fig_to_img(fig: Any, *, alt: str, caption: str = "") -> str:
     buffer = io.BytesIO()
-    fig.savefig(buffer, format="png", dpi=120, bbox_inches="tight", facecolor="white")
+    fig.savefig(
+        buffer, format="png", dpi=120, bbox_inches="tight", facecolor="white"
+    )
     plt.close(fig)
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     cap = f'<div class="cap">{escape(caption)}</div>' if caption else ""
@@ -290,19 +297,26 @@ def _chart_bootstrap_hist(
     *,
     title: str,
 ) -> str:
-
     if samples is None or samples.empty:
         return ""
-    horizons = [h for h in ("ult",) if h in set(samples["horizon"].astype(str))]
+    horizons = [
+        h for h in ("ult",) if h in set(samples["horizon"].astype(str))
+    ]
     if not horizons:
         return ""
     effect_idx = effects.set_index("horizon") if not effects.empty else None
-    fig, axes = plt.subplots(1, len(horizons), figsize=(5.2 * len(horizons), 3.4))
+    fig, axes = plt.subplots(
+        1, len(horizons), figsize=(5.2 * len(horizons), 3.4)
+    )
     if len(horizons) == 1:
         axes = [axes]
     for ax, horizon in zip(axes, horizons):
-        part = samples.loc[samples["horizon"].astype(str).eq(horizon), "effect_per_case"]
-        values = pd.to_numeric(part, errors="coerce").dropna().to_numpy(dtype=float)
+        part = samples.loc[
+            samples["horizon"].astype(str).eq(horizon), "effect_per_case"
+        ]
+        values = (
+            pd.to_numeric(part, errors="coerce").dropna().to_numpy(dtype=float)
+        )
         if values.size == 0:
             ax.set_visible(False)
             continue
@@ -314,14 +328,22 @@ def _chart_bootstrap_hist(
             edgecolor="white",
             linewidth=0.4,
         )
-        ax.axvline(0.0, color="#8a2d21", linestyle="--", linewidth=1.2, label="0")
+        ax.axvline(
+            0.0, color="#8a2d21", linestyle="--", linewidth=1.2, label="0"
+        )
         if effect_idx is not None and horizon in effect_idx.index:
             point = float(effect_idx.loc[horizon, "effect_per_case"])
             low = float(effect_idx.loc[horizon, "ci_low"])
             high = float(effect_idx.loc[horizon, "ci_high"])
             ax.axvline(point, color="#2f6b3a", linewidth=1.6, label="point")
             if pd.notna(low):
-                ax.axvline(low, color="#6b5b4b", linestyle=":", linewidth=1.2, label="CI")
+                ax.axvline(
+                    low,
+                    color="#6b5b4b",
+                    linestyle=":",
+                    linewidth=1.2,
+                    label="CI",
+                )
             if pd.notna(high):
                 ax.axvline(high, color="#6b5b4b", linestyle=":", linewidth=1.2)
         ax.set_title(f"Y{horizon}", color="#075f66", fontsize=10)
@@ -340,10 +362,11 @@ def _chart_bootstrap_hist(
 
 
 def _chart_filial_effects(filial_effects: pd.DataFrame) -> str:
-
     if filial_effects is None or filial_effects.empty:
         return ""
-    part = filial_effects.loc[filial_effects["horizon"].astype(str).eq("ult")].copy()
+    part = filial_effects.loc[
+        filial_effects["horizon"].astype(str).eq("ult")
+    ].copy()
     if part.empty:
         return ""
     part = part.sort_values("effect_control_minus_model")
@@ -367,12 +390,14 @@ def _chart_filial_effects(filial_effects: pd.DataFrame) -> str:
     return _fig_to_img(
         fig,
         alt="ITT по филиалам",
-        caption="Зелёный — экономия (control дороже model), красный — model дороже.",
+        caption=(
+            "Зелёный — экономия (control дороже model), "
+            "красный — model дороже."
+        ),
     )
 
 
 def _chart_path_shares(path_shares: pd.DataFrame) -> str:
-
     if path_shares is None or path_shares.empty:
         return ""
     metrics = [
@@ -393,7 +418,8 @@ def _chart_path_shares(path_shares: pd.DataFrame) -> str:
         control_vals.append(
             float(
                 pd.to_numeric(
-                    base.loc[base["segment"].eq("control"), col], errors="coerce"
+                    base.loc[base["segment"].eq("control"), col],
+                    errors="coerce",
                 ).iloc[0]
             )
             if base["segment"].eq("control").any() and col in base.columns
@@ -411,7 +437,9 @@ def _chart_path_shares(path_shares: pd.DataFrame) -> str:
     x = np.arange(len(labels))
     width = 0.36
     fig, ax = plt.subplots(figsize=(6.4, 3.4))
-    ax.bar(x - width / 2, control_vals, width, label="control", color="#6b5b4b")
+    ax.bar(
+        x - width / 2, control_vals, width, label="control", color="#6b5b4b"
+    )
     ax.bar(x + width / 2, model_vals, width, label="model", color="#0b5f66")
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
@@ -428,7 +456,6 @@ def _chart_path_shares(path_shares: pd.DataFrame) -> str:
 
 
 def _chart_group_means(group_summary: pd.DataFrame) -> str:
-
     if group_summary is None or group_summary.empty:
         return ""
     horizons = [
@@ -439,7 +466,9 @@ def _chart_group_means(group_summary: pd.DataFrame) -> str:
     control = []
     model = []
     for horizon in horizons:
-        part = group_summary.loc[group_summary["horizon"].astype(str).eq(horizon)]
+        part = group_summary.loc[
+            group_summary["horizon"].astype(str).eq(horizon)
+        ]
         control.append(
             float(part.loc[part["group"].eq("control"), "mean_cost"].iloc[0])
             if part["group"].eq("control").any()
@@ -458,7 +487,9 @@ def _chart_group_means(group_summary: pd.DataFrame) -> str:
     ax.set_xticks(x)
     ax.set_xticklabels([f"Y{h}" for h in horizons])
     ax.set_ylabel("mean cost, ₽")
-    ax.set_title("Средний расход control / model", color="#075f66", fontsize=11)
+    ax.set_title(
+        "Средний расход control / model", color="#075f66", fontsize=11
+    )
     ax.legend(frameon=False, fontsize=8)
     _style_axes(ax)
     fig.tight_layout()
@@ -470,7 +501,6 @@ def _chart_group_means(group_summary: pd.DataFrame) -> str:
 
 
 def _chart_annual_ci(annual_summary: pd.DataFrame) -> str:
-
     if annual_summary is None or annual_summary.empty:
         return ""
     part = annual_summary.loc[annual_summary["horizon"].astype(str).eq("ult")]
@@ -508,7 +538,10 @@ def _chart_annual_ci(annual_summary: pd.DataFrame) -> str:
     return _fig_to_img(
         fig,
         alt="Годовой эффект сети",
-        caption="Точка — annual_network_full; усы — 95% CI (линейный перенос с /убыток).",
+        caption=(
+            "Точка — annual_network_full; усы — 95% CI "
+            "(линейный перенос с /убыток)."
+        ),
     )
 
 
@@ -525,8 +558,10 @@ def _chart_feature_distributions(frame: pd.DataFrame) -> str:
         if "_remaining_nominal_100" in frame.columns
         else None
     )
-    yult_col = "Yult" if "Yult" in frame.columns else (
-        "Yult_100" if "Yult_100" in frame.columns else None
+    yult_col = (
+        "Yult"
+        if "Yult" in frame.columns
+        else ("Yult_100" if "Yult_100" in frame.columns else None)
     )
     specs: list[tuple[str, str, bool]] = [
         ("_paid_to_date", "СуммаПлатежа", False),
@@ -560,7 +595,14 @@ def _chart_feature_distributions(frame: pd.DataFrame) -> str:
             c_vals = c_vals.loc[c_vals.gt(0)]
             m_vals = m_vals.loc[m_vals.gt(0)]
         if c_vals.empty and m_vals.empty:
-            ax.text(0.5, 0.5, "нет данных", ha="center", va="center", color="#5f696a")
+            ax.text(
+                0.5,
+                0.5,
+                "нет данных",
+                ha="center",
+                va="center",
+                color="#5f696a",
+            )
             ax.set_axis_off()
             continue
         combined = pd.concat([c_vals, m_vals], ignore_index=True)
@@ -607,7 +649,8 @@ def _chart_feature_distributions(frame: pd.DataFrame) -> str:
         alt="Распределения признаков",
         caption=(
             "Гистограммы плотности: control (коричневый) и model (бирюзовый). "
-            "Для Иные затраты / observed PSR / remaining — только значения > 0."
+            "Для Иные затраты / observed PSR / remaining — "
+            "только значения > 0."
         ),
     )
 
@@ -615,7 +658,8 @@ def _chart_feature_distributions(frame: pd.DataFrame) -> str:
 def _charts_section(result: MonitoringEffectResult) -> str:
     if matplotlib is None or plt is None:
         return (
-            "<p class='muted'>Графики пропущены: пакет <code>matplotlib</code> "
+            "<p class='muted'>Графики пропущены: "
+            "пакет <code>matplotlib</code> "
             "не установлен в окружении.</p>"
         )
     try:
@@ -642,14 +686,18 @@ def _charts_section(result: MonitoringEffectResult) -> str:
         )
     blocks = [block for block in blocks if block]
     if not blocks:
-        return "<p class='muted'>Графики недоступны: нет данных для отрисовки.</p>"
+        return (
+            "<p class='muted'>Графики недоступны: "
+            "нет данных для отрисовки.</p>"
+        )
     return '<div class="charts">' + "".join(blocks) + "</div>"
 
 
 def _safe_feature_distributions(frame: pd.DataFrame) -> str:
     if matplotlib is None or plt is None:
         return (
-            "<p class='muted'>Распределения пропущены: нет <code>matplotlib</code>.</p>"
+            "<p class='muted'>Распределения пропущены: "
+            "нет <code>matplotlib</code>.</p>"
         )
     try:
         block = _chart_feature_distributions(frame)
@@ -662,7 +710,7 @@ def _safe_feature_distributions(frame: pd.DataFrame) -> str:
 
 
 def _c(title: str, desc: str, formula: str = "") -> tuple[str, str, str]:
-    """Краткий заголовок, текстовое описание и формула колонки для ``_table``."""
+    """Краткий заголовок, описание и формула колонки для ``_table``."""
     return (title, desc, formula)
 
 
@@ -711,9 +759,9 @@ def _table(
                 return ""
             if isinstance(value, (bool, np.bool_)):
                 return "true" if bool(value) else "false"
-            if isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(
-                value, (bool, np.bool_)
-            ):
+            if isinstance(
+                value, (int, float, np.integer, np.floating)
+            ) and not isinstance(value, (bool, np.bool_)):
                 return _fmt_number(value)
             return value
 
@@ -762,7 +810,9 @@ def _table(
         row_items = "".join(f"<li>{escape(item)}</li>" for item in rows)
         legend_parts.append(f"<h4>Строки</h4><ul>{row_items}</ul>")
     if formulas:
-        eqs = "".join(f'<div class="eq">{equation}</div>' for equation in formulas)
+        eqs = "".join(
+            f'<div class="eq">{equation}</div>' for equation in formulas
+        )
         legend_parts.append(f"<h4>Как считается</h4>{eqs}")
     if notes:
         note_items = "".join(f"<li>{escape(item)}</li>" for item in notes)
@@ -778,7 +828,7 @@ def _formula(
     *,
     symbols: list[tuple[str, str]] | None = None,
 ) -> str:
-    """Блок формулы: уравнения + подсказка под каждым + опциональный словарь символов."""
+    """Блок формулы: уравнения с подсказками и словарём символов."""
     parts: list[str] = []
     for item in equations:
         if isinstance(item, tuple):
@@ -807,7 +857,10 @@ def _formula(
 
 def _warnings(items: list[str]) -> str:
     if not items:
-        return "<p class='good'>Расчёт завершён без методологических предупреждений.</p>"
+        return (
+            "<p class='good'>Расчёт завершён "
+            "без методологических предупреждений.</p>"
+        )
     return "".join(
         f"<div class='warning'>{escape(item)}</div>" for item in items
     )
@@ -831,7 +884,8 @@ def _nav(
     for filename, label in items:
         if filename == active:
             links.append(
-                f'<a href="{escape(filename)}" style="font-weight:700">{escape(label)}</a>'
+                f'<a href="{escape(filename)}" style="font-weight:700">'
+                f"{escape(label)}</a>"
             )
         else:
             links.append(f'<a href="{escape(filename)}">{escape(label)}</a>')
@@ -935,7 +989,7 @@ def _business_schema() -> str:
     </div>
       </div>
     </div>
-    """
+    """  # noqa: E501
 
 
 def _plan_glossary() -> str:
@@ -1014,7 +1068,7 @@ def _plan_glossary() -> str:
       </tr>
     </table>
     </div>
-    """
+    """  # noqa: E501
 
 
 def _plan_calculation_steps() -> str:
@@ -1146,7 +1200,7 @@ def _plan_calculation_steps() -> str:
       (<code>Иные затраты</code>). Не рекомендация и не ITT.</p>
     </div>
     </div>
-    """
+    """  # noqa: E501
 
 
 def _fx_itt_branch(*, compact: bool = False) -> str:
@@ -1199,7 +1253,7 @@ def _fx_itt_branch(*, compact: bool = False) -> str:
             </div>
           </div>
     </div>
-    """
+    """  # noqa: E501
 
 
 def _fx_y_branch() -> str:
@@ -1254,7 +1308,7 @@ def _fx_y_branch() -> str:
                 </div>
               </div>
   </div>
-"""
+"""  # noqa: E501
 
 
 def _fx_retro_branch() -> str:
@@ -1279,7 +1333,7 @@ def _fx_retro_branch() -> str:
                         </ul>
                       </div>
                     </div>
-"""
+"""  # noqa: E501
 
 
 def _fx_eligible_branch() -> str:
@@ -1305,7 +1359,7 @@ def _fx_eligible_branch() -> str:
                     </ul>
       </div>
       </div>
-"""
+"""  # noqa: E501
 
 
 def _fx_n_year_branch() -> str:
@@ -1378,22 +1432,29 @@ def _annual_scenarios_section(result: MonitoringEffectResult) -> str:
     why_lower = ""
     if np.isfinite(delta_case) and delta_case < 0:
         why_lower = (
-            f"<div class='diff-note'><b>Почему «Годовой эффект без участия людей» ниже "
+            f"<div class='diff-note'><b>Почему «Годовой эффект "
+            f"без участия людей» ниже "
             f"«Годовой эффект все филиалы (100%)»:</b> "
-            f"масштаб один и тот же (N_year × множитель сети), меняется только "
+            f"масштаб один и тот же (N_year × множитель сети), "
+            f"меняется только "
             f"эффект на кейс. ITT_100 = {format_money(itt100)} ₽ vs ITT = "
             f"{format_money(itt)} ₽ (Δ {format_money(delta_case)} ₽/кейс). "
-            f"В сценарии 100% исполнения «доначисляем» рекомендованные доплаты "
-            f"и жёстче режем хвост ПСР — если доплаты дороже выигрыша по хвосту, "
+            f"В сценарии 100% исполнения «доначисляем» "
+            f"рекомендованные доплаты "
+            f"и жёстче режем хвост ПСР — "
+            f"если доплаты дороже выигрыша по хвосту, "
             f"годовой эффект падает "
             f"(Δ года сети {format_money(delta_year)} ₽).</div>"
         )
     elif np.isfinite(delta_case) and delta_case > 0:
         why_lower = (
-            f"<div class='diff-note'><b>Почему «Годовой эффект без участия людей» выше "
+            f"<div class='diff-note'><b>Почему «Годовой эффект "
+            f"без участия людей» выше "
             f"«Годовой эффект все филиалы (100%)»:</b> "
-            f"ITT_100 ({format_money(itt100)} ₽) больше ITT ({format_money(itt)} ₽). "
-            f"Принудительное исполнение рекомендации здесь улучшает эффект на кейс; "
+            f"ITT_100 ({format_money(itt100)} ₽) "
+            f"больше ITT ({format_money(itt)} ₽). "
+            f"Принудительное исполнение рекомендации "
+            f"здесь улучшает эффект на кейс; "
             f"объём (N_year × сеть) тот же.</div>"
         )
 
@@ -1402,7 +1463,10 @@ def _annual_scenarios_section(result: MonitoringEffectResult) -> str:
             {
                 "metric": "exposure (сезонность убытков)",
                 "value": g("seasonal_exposure"),
-                "note": "доля типичного года, уже увиденная; по числу дел, не по ПСР",
+                "note": (
+                    "доля типичного года, уже увиденная; "
+                    "по числу дел, не по ПСР"
+                ),
             },
             {
                 "metric": "N_obs (окно, оба рукава)",
@@ -1549,7 +1613,9 @@ def _annual_scenarios_section(result: MonitoringEffectResult) -> str:
             {
                 "metric": "ITT_100 на инцидент",
                 "value": g("effect_100_compliance"),
-                "note": "сценарий без участия людей: всегда исполнять рекомендацию",
+                "note": (
+                    "сценарий без участия людей: всегда исполнять рекомендацию"
+                ),
             },
             {
                 "metric": "Годовой эффект без участия людей",
@@ -1631,7 +1697,7 @@ def _annual_scenarios_section(result: MonitoringEffectResult) -> str:
         {why_lower}
       </div>
     </div>
-    """
+    """  # noqa: E501
 
 
 def _contract_table(result: MonitoringEffectResult) -> pd.DataFrame:
@@ -1645,21 +1711,31 @@ def _contract_table(result: MonitoringEffectResult) -> pd.DataFrame:
         ),
         "filial": "Страта рандомизации и ITT-взвешивания",
         "payment": "paid_to_date; сумма СуммаПлатежа по убыткам инцидента",
-        "to_pay_diagnostic_only": "Только сверка качества; в Y не прибавляется",
+        "to_pay_diagnostic_only": (
+            "Только сверка качества; в Y не прибавляется"
+        ),
         "od": "OD для k_U×OD; сумма по убыткам; при пропуске используется m_U",
         "recommended_extra": "Рекомендация к доплате (не факт выплаты)",
         "payout_by_model": "Признак исполнения рекомендации (any/sum>0)",
-        "model_payout_amount": "Фактическая доплата по модели = Иные затраты (сумма)",
+        "model_payout_amount": (
+            "Фактическая доплата по модели = Иные затраты (сумма)"
+        ),
         "agreement": "При соглашении остаток ПСР равен 7%",
         "t0_primary": "Основная дата старта возраста (min по убыткам)",
         "t0_fallback": "Fallback для t0",
         "psr_pretension": "Наблюдаемый ПСР; сумма; вычитается из хвоста",
         "psr_fu": "Наблюдаемый ПСР; сумма; вычитается из хвоста",
         "psr_court": "Наблюдаемый ПСР; сумма; вычитается из хвоста",
-        "n_rows_after_loss_dedupe_removed": "Сколько лишних строк убытка убрано",
-        "n_writeoff_excluded": "Списанные по форме возмещения (не схлопывались)",
+        "n_rows_after_loss_dedupe_removed": (
+            "Сколько лишних строк убытка убрано"
+        ),
+        "n_writeoff_excluded": (
+            "Списанные по форме возмещения (не схлопывались)"
+        ),
         "n_multi_loss_incidents": "Инцидентов с >1 убытком до схлопывания",
-        "n_incidents_after_collapse": "Число строк после схлопывания на инцидент",
+        "n_incidents_after_collapse": (
+            "Число строк после схлопывания на инцидент"
+        ),
     }
     return pd.DataFrame(
         [
@@ -1736,7 +1812,9 @@ def _agreement_instruments_section(
             "segment": _c("segment", "all / control / model"),
             "instrument": _c("класс", "Класс рычага"),
             "n": _c("n", "Число соглашений"),
-            "sum_recommended": _c("Σ рек.", "Сумма рекомендованной доплаты, ₽"),
+            "sum_recommended": _c(
+                "Σ рек.", "Сумма рекомендованной доплаты, ₽"
+            ),
             "sum_model_payout": _c(
                 "Σ Иные затраты",
                 "Фактическая доплата по каналу модели, ₽",
@@ -1757,9 +1835,9 @@ def _agreement_instruments_section(
     attention_html = ""
     if attention is not None and not getattr(attention, "empty", True):
         attention_html = (
-            "<h3 class=\"mark-new\">Филиалы: «без инструментов» "
+            '<h3 class="mark-new">Филиалы: «без инструментов» '
             "model &lt; control</h3>\n"
-            "<p class=\"muted\">Доля соглашений <b>без инструментов</b> "
+            '<p class="muted">Доля соглашений <b>без инструментов</b> '
             "среди всех инцидентов сегмента: в model меньше, чем в control "
             "(gap = control − model, п.п.).</p>\n"
             + _table(
@@ -1768,11 +1846,13 @@ def _agreement_instruments_section(
                     "filial": _c("filial", "Филиал"),
                     "share_none_control_pct": _c(
                         "agr none control %",
-                        "Доля «без инструментов» в control, % от всех инцидентов",
+                        "Доля «без инструментов» в control, "
+                        "% от всех инцидентов",
                     ),
                     "share_none_model_pct": _c(
                         "agr none model %",
-                        "Доля «без инструментов» в model, % от всех инцидентов",
+                        "Доля «без инструментов» в model, "
+                        "% от всех инцидентов",
                     ),
                     "gap_pp": _c(
                         "gap п.п.",
@@ -1786,7 +1866,9 @@ def _agreement_instruments_section(
                         "n none m",
                         "Число соглашений без инструментов в model",
                     ),
-                    "n_incidents_control": _c("N control", "Инцидентов control"),
+                    "n_incidents_control": _c(
+                        "N control", "Инцидентов control"
+                    ),
                     "n_incidents_model": _c("N model", "Инцидентов model"),
                 },
                 rows=[
@@ -1823,27 +1905,28 @@ def _agreement_instruments_section(
                 "sum_director_limit": _c("Σ Согл.СуммаКВ", "₽"),
             },
             rows=[
-                "Одна строка на филиал × segment × класс; база — все инциденты.",
-                "Пример убытков — случайная выборка до 5 LossID (воспроизводимый seed).",
+                "Одна строка на филиал × segment × класс; "
+                "база — все инциденты.",
+                "Пример убытков — случайная выборка до 5 LossID "
+                "(воспроизводимый seed).",
             ],
         )
-        filial_html = (
-            "<h3>По филиалам (control / model)</h3>\n" + filial_table
-        )
+        filial_html = "<h3>По филиалам (control / model)</h3>\n" + filial_table
     return (
         f'<h2 class="mark-new">{escape(heading)}</h2>\n'
         '<div class="card mark-new">\n'
         "<p><b>model_rec</b> = <code>РезультатПроверки = 1</code>.\n"
         "<b>rules</b> = <code>ЕМР+20 = 1</code> или\n"
         "<code>Выплата из лимитов директоров филиалов = 1</code>.\n"
-        "Доли — <b>от всех инцидентов</b> сегмента (не только от соглашений):\n"
+        "Доли — <b>от всех инцидентов</b> сегмента "
+        "(не только от соглашений):\n"
         "четыре класса соглашений + «без соглашения» (= 100%).\n"
         "Деньги — Σ по классам соглашений\n"
         "(Иные затраты / ПереплатаЕМР+ / СогласованнаяСуммаКВ).</p>\n"
         "<h3>Доли классов среди всех инцидентов</h3>\n"
         f"{shares_html}\n"
         "<h3>Деньги по классам</h3>\n"
-        "<p class=\"muted\">Иные затраты — факт доплаты по каналу модели;\n"
+        '<p class="muted">Иные затраты — факт доплаты по каналу модели;\n'
         "ПереплатаЕМР+ и СогласованнаяСуммаКВ — суммы правил. Рекомендация —\n"
         "для справки (не критерий класса).</p>\n"
         f"{money_html}\n"
@@ -1894,7 +1977,7 @@ t_calc={result.t_calc.date()} · источник <code>{escape(source_label)}</
         </div>
 </body>
 </html>
-"""
+"""  # noqa: E501
 
 
 def write_agreement_instruments_html(
@@ -1930,12 +2013,14 @@ def _agreement_funnel_section(result: MonitoringEffectResult) -> str:
             "share_of_base_pct": _c(
                 "% базы",
                 "Доля от базы слоя: для split — от всех; "
-                "для group2_call — от группы 2; для answer — от вызывали в группе 2",
+                "для group2_call — от группы 2; "
+                "для answer — от вызывали в группе 2",
             ),
         },
         rows=[
             "all — все заявленные инциденты ITT-выборки",
-            "split — обычное соглашение / с доплатой / без соглашения / группа 2",
+            "split — обычное соглашение / с доплатой / "
+            "без соглашения / группа 2",
             "group2_call — среди группы 2: вызывали / не вызывали",
             "group2_answer — среди вызывали в группе 2: ответы −100 / 0 / 1",
         ],
@@ -1951,7 +2036,9 @@ def _agreement_funnel_section(result: MonitoringEffectResult) -> str:
             "n": _c("n", "Число инцидентов"),
             "mean_paid": _c("mean выплата", "Средняя СуммаПлатежа, ₽"),
             "sum_paid": _c("Σ выплата", "Сумма СуммаПлатежа, ₽"),
-            "sum_recommended": _c("Σ рек.", "Сумма рекомендованной доплаты, ₽"),
+            "sum_recommended": _c(
+                "Σ рек.", "Сумма рекомендованной доплаты, ₽"
+            ),
             "sum_model_payout": _c("Σ доплата", "Сумма Иные затраты, ₽"),
             "sum_recommended_used": _c(
                 "Σ из рек.",
@@ -1984,14 +2071,18 @@ def _agreement_funnel_section(result: MonitoringEffectResult) -> str:
     (<code>max(Иные затраты − рекомендация, 0)</code>).</p>
     {money_html}
   </div>
-"""
+"""  # noqa: E501
 
 
 def _path_share_columns(*, include_filial: bool = False) -> dict[str, Any]:
     """Легенда долей путей. ``filial`` только для таблицы по филиалам."""
     cols: dict[str, Any] = {
         "segment": _c("segment", "Сегмент строки: control, model или lift"),
-        "n": _c("n", "Число инцидентов сегмента в ITT-выборке", "count(rows|segment)"),
+        "n": _c(
+            "n",
+            "Число инцидентов сегмента в ITT-выборке",
+            "count(rows|segment)",
+        ),
         "n_agreement": _c(
             "n согл.",
             "Число инцидентов с соглашением",
@@ -2055,7 +2146,8 @@ def _headline(result: MonitoringEffectResult) -> str:
             "<div class='stat'>"
             f"<span>ITT эффект / убыток, Y{escape(horizon)}</span>"
             f"<b>{format_money(effect)}</b>"
-            f"<small>95% CI: {format_money(low)} … {format_money(high)}</small>"
+            f"<small>95% CI: {format_money(low)} … "
+            f"{format_money(high)}</small>"
             "</div>"
         )
     ann = float(annual.loc["ult", "annual_network_full"])
@@ -2065,7 +2157,8 @@ def _headline(result: MonitoringEffectResult) -> str:
         "<div class='stat'>"
         "<span>Год, все филиалы, весь поток, Yult</span>"
         f"<b>{format_money(ann)}</b>"
-        f"<small>95% CI: {format_money(ann_low)} … {format_money(ann_high)}</small>"
+        f"<small>95% CI: {format_money(ann_low)} … "
+        f"{format_money(ann_high)}</small>"
         "</div>"
     )
     return '<div class="grid">' + "".join(cells) + "</div>"
@@ -2092,13 +2185,17 @@ def build_plan_html(
 <div class="page">
   <h1>План расчёта финансового эффекта</h1>
   <p class="sub">Сформировано {escape(generated)} · версия {FORMULA_VERSION} ·
-  источник <code>{escape(source_label)}</code> · файл <code>{escape(plan_name)}</code></p>
-  {_nav(
-    plan_name,
-    plan_name=plan_name,
-    report_name=report_name,
-    conclusion_name=conclusion_name,
-  )}
+  источник <code>{escape(source_label)}</code> · файл <code>{
+        escape(plan_name)
+    }</code></p>
+  {
+        _nav(
+            plan_name,
+            plan_name=plan_name,
+            report_name=report_name,
+            conclusion_name=conclusion_name,
+        )
+    }
   {_plan_glossary()}
   {_business_schema()}
 
@@ -2144,7 +2241,7 @@ def build_plan_html(
 </div>
 </body>
 </html>
-"""
+"""  # noqa: E501
 
 
 def build_monitoring_html(
@@ -2160,7 +2257,8 @@ def build_monitoring_html(
     generated = datetime.now().strftime("%Y-%m-%d %H:%M")
     pilot = result.priors.pilot
     retro_window = (
-        f"{result.priors.window_start or '?'} … {result.priors.window_end or '?'}"
+        f"{result.priors.window_start or '?'} … "
+        f"{result.priors.window_end or '?'}"
     )
     quality = result.data_quality.set_index("metric")["value"].to_dict()
     return f"""<!DOCTYPE html>
@@ -2175,53 +2273,75 @@ def build_monitoring_html(
 <div class="page">
   <h1>{escape(title)}</h1>
   <p class="sub">Сформировано {escape(generated)} · версия {FORMULA_VERSION} ·
-  t_calc={result.t_calc.date()} · источник <code>{escape(source_label)}</code> ·
+  t_calc={result.t_calc.date()} · источник <code>{
+        escape(source_label)
+    }</code> ·
   наблюдения {quality.get("observation_start", "?")} …
   {quality.get("observation_end", "?")} · ретро-окно {escape(retro_window)} ·
   файл <code>{escape(report_name)}</code></p>
-  {_nav(
-    report_name,
-    plan_name=plan_name,
-    report_name=report_name,
-    conclusion_name=conclusion_name,
-  )}
+  {
+        _nav(
+            report_name,
+            plan_name=plan_name,
+            report_name=report_name,
+            conclusion_name=conclusion_name,
+        )
+    }
 
   <h2>1. Главный результат</h2>
   <div class="card">
     {_headline(result)}
     <h3>Графики</h3>
     {_charts_section(result)}
-    {_formula(
-        "Ключевой ITT estimand",
-        [
-            (
-                "<b>effect(H)</b> = Σ<sub>f</sub> w<sub>f</sub> × "
-                "[mean(Y<sub>H</sub>|control,f) − mean(Y<sub>H</sub>|model,f)]",
-                "Средняя экономия на одном инциденте: по каждому филиалу f берём "
-                "разность средних расходов ручейка и модели, затем складываем "
-                "с весами филиалов. Плюс = ручеек дороже модели = экономия.",
-            ),
-            (
-                "w<sub>f</sub> = N<sub>eligible,f</sub> / Σ<sub>f</sub>N<sub>eligible,f</sub>",
-                "Вес филиала — доля его eligible-инцидентов (control + model) "
-                "во всей ITT-выборке. Крупный филиал влияет на итог сильнее.",
-            ),
-        ],
-        "Филиал — страта исходной рандомизации: сравниваем model и control "
-        "внутри филиала, а не глобальными средними.",
-        symbols=[
-            ("H", "горизонт исхода; в отчёте H = ult → исход Yult"),
-            ("Y<sub>H</sub>", "расход на инцидент на горизонте H "
-             "(для ult — Yult = касса + факт ПСР + NPV остатка хвоста)"),
-            ("f", "филиал (страта)"),
-            ("control", "ручеек: Result = −100"),
-            ("model", "поток модели: Result ∈ {0, 1}"),
-            ("mean(Y<sub>H</sub>|·,f)", "средний расход в группе внутри филиала f"),
-            ("N<sub>eligible,f</sub>", "число eligible-инцидентов филиала f"),
-            ("w<sub>f</sub>", "вес филиала в итоговой сумме"),
-            ("effect(H)", "стратифицированный ITT, ₽ на инцидент"),
-        ],
-    )}
+    {
+        _formula(
+            "Ключевой ITT estimand",
+            [
+                (
+                    "<b>effect(H)</b> = Σ<sub>f</sub> w<sub>f</sub> × "
+                    "[mean(Y<sub>H</sub>|control,f) − "
+                    "mean(Y<sub>H</sub>|model,f)]",
+                    "Средняя экономия на одном инциденте: "
+                    "по каждому филиалу f берём "
+                    "разность средних расходов ручейка и модели, "
+                    "затем складываем "
+                    "с весами филиалов. "
+                    "Плюс = ручеек дороже модели = экономия.",
+                ),
+                (
+                    "w<sub>f</sub> = N<sub>eligible,f</sub> / "
+                    "Σ<sub>f</sub>N<sub>eligible,f</sub>",
+                    "Вес филиала — доля его eligible-инцидентов "
+                    "(control + model) во всей ITT-выборке. "
+                    "Крупный филиал влияет на итог сильнее.",
+                ),
+            ],
+            "Филиал — страта исходной рандомизации: "
+            "сравниваем model и control "
+            "внутри филиала, а не глобальными средними.",
+            symbols=[
+                ("H", "горизонт исхода; в отчёте H = ult → исход Yult"),
+                (
+                    "Y<sub>H</sub>",
+                    "расход на инцидент на горизонте H "
+                    "(для ult — Yult = касса + факт ПСР + NPV остатка хвоста)",
+                ),
+                ("f", "филиал (страта)"),
+                ("control", "ручеек: Result = −100"),
+                ("model", "поток модели: Result ∈ {0, 1}"),
+                (
+                    "mean(Y<sub>H</sub>|·,f)",
+                    "средний расход в группе внутри филиала f",
+                ),
+                (
+                    "N<sub>eligible,f</sub>",
+                    "число eligible-инцидентов филиала f",
+                ),
+                ("w<sub>f</sub>", "вес филиала в итоговой сумме"),
+                ("effect(H)", "стратифицированный ITT, ₽ на инцидент"),
+            ],
+        )
+    }
     {_warnings(result.warnings)}
   </div>
 
@@ -2240,28 +2360,32 @@ def build_monitoring_html(
     <p><b>Базовые фильтры:</b> пилотные филиалы без Архангельского/Марийского;
     форма возмещения содержит «денежная», «ремонт» или «соглашение»;
     первичный убыток; объект «автотранспорт».</p>
-    {_table(
-      _contract_table(result),
-      columns={
-        "entity": "Логическая сущность контракта",
-        "source_column": "Исходная колонка витрины/ретро",
-        "meaning": "Как используется в расчёте",
-      },
-      rows=[
-        "Каждая строка — одна сущность контракта данных.",
-      ],
-    )}
+    {
+        _table(
+            _contract_table(result),
+            columns={
+                "entity": "Логическая сущность контракта",
+                "source_column": "Исходная колонка витрины/ретро",
+                "meaning": "Как используется в расчёте",
+            },
+            rows=[
+                "Каждая строка — одна сущность контракта данных.",
+            ],
+        )
+    }
     <h3>Диагностика качества</h3>
-    {_table(
-      result.data_quality,
-      columns={
-        "metric": "Метрика качества данных",
-        "value": "Значение метрики",
-      },
-      rows=[
-        "Каждая строка — отдельная проверка качества выборки.",
-      ],
-    )}
+    {
+        _table(
+            result.data_quality,
+            columns={
+                "metric": "Метрика качества данных",
+                "value": "Значение метрики",
+            },
+            rows=[
+                "Каждая строка — отдельная проверка качества выборки.",
+            ],
+        )
+    }
     <p class="muted">Строк (инцидентов) после схлопывания:
     {quality.get("n_rows", "—")};
     пропусков OD: {quality.get("missing_od", "—")};
@@ -2275,24 +2399,29 @@ def build_monitoring_html(
     и число инцидентов. Сначала control (ручеек), затем model.
     ФУ и суд: если хотя бы один убыток инцидента имел ФУ/суд, флаг на весь инцидент.</p>
     <h3>Control vs model</h3>
-    {_table(
-      result.path_shares,
-      columns=_path_share_columns(include_filial=False),
-      rows=[
-        "control — ручеек (Result=−100)",
-        "model — назначение в модель (Result∈{{0,1}})",
-        "lift_pp (model - control) — разница долей в процентных пунктах (counts пустые)",
-        "lift_rel (model / control - 1) — относительный рост доли",
-      ],
-    )}
+    {
+        _table(
+            result.path_shares,
+            columns=_path_share_columns(include_filial=False),
+            rows=[
+                "control — ручеек (Result=−100)",
+                "model — назначение в модель (Result∈{{0,1}})",
+                "lift_pp (model - control) — разница долей "
+                "в процентных пунктах (counts пустые)",
+                "lift_rel (model / control - 1) — относительный рост доли",
+            ],
+        )
+    }
     <h3>По филиалам</h3>
-    {_table(
-      result.filial_path_shares,
-      columns=_path_share_columns(include_filial=True),
-      rows=[
-        "Для каждого филиала сначала строка control, затем model.",
-      ],
-    )}
+    {
+        _table(
+            result.filial_path_shares,
+            columns=_path_share_columns(include_filial=True),
+            rows=[
+                "Для каждого филиала сначала строка control, затем model.",
+            ],
+        )
+    }
   </div>
 
   {_agreement_funnel_section(result)}
@@ -2301,64 +2430,82 @@ def build_monitoring_html(
 
   <h2>5. Терминальные ретро-коэффициенты</h2>
   <div class="card">
-    {_formula(
-        "Коэффициенты из финального incident-level df",
-        [
-            (
-                "<b>p<sub>U,g</sub></b> = count(TARGET_FREQ_AMOUNT &gt; 0) / count(rows)",
-                "Доля ретро-строк группы g, где вообще был ПСР "
-                "(претензия / ФУ / суд по сумме &gt; 0).",
-            ),
-            (
-                "<b>k<sub>U,g</sub></b> = Σ TARGET_FREQ_AMOUNT / Σ RECOVEREDMAINDEBT_LAST_INST_SUM "
-                "на положительных строках с OD &gt; 0",
-                "Во сколько раз сумма ПСР относится к основному долгу "
-                "на строках, где ПСР уже был и OD известен.",
-            ),
-            (
-                "<b>m<sub>U,g</sub></b> = mean(TARGET_FREQ_AMOUNT | TARGET_FREQ_AMOUNT &gt; 0)",
-                "Средний размер положительного ПСР, ₽ — запасной вариант, "
-                "если у инцидента нет OD.",
-            ),
-            (
-                "<b>e<sub>U,g</sub></b> = p(FU|PSR)×100 000 + p(court|PSR)×15 000",
-                "Ожидаемые оргвзносы ФУ/суда на один случай с ПСР "
-                "(вероятности из ретро × фиксированные тарифы).",
-            ),
-        ],
-        "Основной расчёт использует pilot; nonpilot — для сетевого масштаба.",
-        symbols=[
-            ("U", "ultimate / терминальный итог на горизонте жизни убытка"),
-            ("g", "группа ретро: pilot или nonpilot"),
-            ("TARGET_FREQ_AMOUNT", "сумма ПСР в ретро-данных"),
-            ("RECOVEREDMAINDEBT_LAST_INST_SUM", "OD в ретро (для калибровки k_U)"),
-            ("p(FU|PSR)", "доля случаев с обращением к ФУ среди строк с ПСР&gt;0"),
-            ("p(court|PSR)", "доля судов среди строк с ПСР&gt;0"),
-        ],
-    )}
-    {_table(
-      result.priors.table(),
-      columns={
-        "group": "Группа ретро: pilot или nonpilot",
-        "n_filials": "Число филиалов в группе",
-        "filials": "Список филиалов / all other",
-        "n_rows": "Число строк ретро",
-        "n_positive": "Число строк с положительным ПСР",
-        "n_positive_with_od": "Положительный ПСР и OD > 0",
-        "n_positive_without_retro_od": "Положительный ПСР без OD",
-        "p_U": "Доля убытков с ПСР",
-        "k_U": "Коэффициент ПСР к OD",
-        "m_U": "Средний положительный ПСР (₽), fallback",
-        "mean_PSR_all": "Средний ПСР по всем строкам, ₽",
-        "p_FU_given_PSR": "Вероятность ФУ при наличии ПСР",
-        "p_court_given_PSR": "Вероятность суда при наличии ПСР",
-        "e_U": "Ожидаемые издержки ФУ/суда (₽)",
-      },
-      rows=[
-        "pilot — ретро пилотных филиалов (основной расчёт)",
-        "nonpilot — ретро остальных филиалов (для сетевого масштаба)",
-      ],
-    )}
+    {
+        _formula(
+            "Коэффициенты из финального incident-level df",
+            [
+                (
+                    "<b>p<sub>U,g</sub></b> = "
+                    "count(TARGET_FREQ_AMOUNT &gt; 0) / count(rows)",
+                    "Доля ретро-строк группы g, где вообще был ПСР "
+                    "(претензия / ФУ / суд по сумме &gt; 0).",
+                ),
+                (
+                    "<b>k<sub>U,g</sub></b> = Σ TARGET_FREQ_AMOUNT / "
+                    "Σ RECOVEREDMAINDEBT_LAST_INST_SUM "
+                    "на положительных строках с OD &gt; 0",
+                    "Во сколько раз сумма ПСР относится к основному долгу "
+                    "на строках, где ПСР уже был и OD известен.",
+                ),
+                (
+                    "<b>m<sub>U,g</sub></b> = "
+                    "mean(TARGET_FREQ_AMOUNT | TARGET_FREQ_AMOUNT &gt; 0)",
+                    "Средний размер положительного ПСР, ₽ — запасной вариант, "
+                    "если у инцидента нет OD.",
+                ),
+                (
+                    "<b>e<sub>U,g</sub></b> = "
+                    "p(FU|PSR)×100 000 + p(court|PSR)×15 000",
+                    "Ожидаемые оргвзносы ФУ/суда на один случай с ПСР "
+                    "(вероятности из ретро × фиксированные тарифы).",
+                ),
+            ],
+            "Основной расчёт использует pilot; "
+            "nonpilot — для сетевого масштаба.",
+            symbols=[
+                (
+                    "U",
+                    "ultimate / терминальный итог на горизонте жизни убытка",
+                ),
+                ("g", "группа ретро: pilot или nonpilot"),
+                ("TARGET_FREQ_AMOUNT", "сумма ПСР в ретро-данных"),
+                (
+                    "RECOVEREDMAINDEBT_LAST_INST_SUM",
+                    "OD в ретро (для калибровки k_U)",
+                ),
+                (
+                    "p(FU|PSR)",
+                    "доля случаев с обращением к ФУ среди строк с ПСР&gt;0",
+                ),
+                ("p(court|PSR)", "доля судов среди строк с ПСР&gt;0"),
+            ],
+        )
+    }
+    {
+        _table(
+            result.priors.table(),
+            columns={
+                "group": "Группа ретро: pilot или nonpilot",
+                "n_filials": "Число филиалов в группе",
+                "filials": "Список филиалов / all other",
+                "n_rows": "Число строк ретро",
+                "n_positive": "Число строк с положительным ПСР",
+                "n_positive_with_od": "Положительный ПСР и OD > 0",
+                "n_positive_without_retro_od": "Положительный ПСР без OD",
+                "p_U": "Доля убытков с ПСР",
+                "k_U": "Коэффициент ПСР к OD",
+                "m_U": "Средний положительный ПСР (₽), fallback",
+                "mean_PSR_all": "Средний ПСР по всем строкам, ₽",
+                "p_FU_given_PSR": "Вероятность ФУ при наличии ПСР",
+                "p_court_given_PSR": "Вероятность суда при наличии ПСР",
+                "e_U": "Ожидаемые издержки ФУ/суда (₽)",
+            },
+            rows=[
+                "pilot — ретро пилотных филиалов (основной расчёт)",
+                "nonpilot — ретро остальных филиалов (для сетевого масштаба)",
+            ],
+        )
+    }
     <p>Основной расчёт использует pilot:
     p_U={pilot.p_ultimate:.4f}, k_U={pilot.k_ultimate:.4f},
     m_U={format_money(pilot.mean_positive_psr)},
@@ -2367,69 +2514,84 @@ def build_monitoring_html(
 
   <h2>6. Yult</h2>
   <div class="card">
-    {_formula(
-        "Построение исхода каждого убытка i",
-        [
-            (
-                "<b>paid_to_date<sub>i</sub></b> = numeric(СуммаПлатежа<sub>i</sub>, missing=0)",
-                "Уже выплаченная касса по первичным убыткам инцидента "
-                "(пропуски считаем нулём).",
-            ),
-            (
-                "<b>base<sub>i</sub></b> = k<sub>U,pilot</sub>×OD<sub>i</sub>, если OD&gt;0; "
-                "иначе m<sub>U,pilot</sub>",
-                "База ожидаемого ПСР: от заявленного ОД через k_U, "
-                "либо средний положительный ПСР из ретро, если ОД нет.",
-            ),
-            (
-                "<b>expected_open_PSR<sub>i</sub></b> = p<sub>U,pilot</sub>×"
-                "(base<sub>i</sub> + e<sub>U,pilot</sub>)",
-                "Сколько ПСР (с оргвзносами) ожидали бы «с нуля» по ретро-пилоту.",
-            ),
-            (
-                "<b>observed_PSR<sub>i</sub></b> = претензия<sub>i</sub> + "
-                "ФУ<sub>i</sub> + суд<sub>i</sub>",
-                "Уже выплаченный ПСР по всем убыткам инцидента "
-                "(не только по строке «первичный»).",
-            ),
-            (
-                "<b>remaining<sub>i</sub></b> = max(q<sub>i</sub>×expected_open_PSR<sub>i</sub> "
-                "− observed_PSR<sub>i</sub>, 0)",
-                "Ещё не случившийся хвост: от ретро берём долю q, "
-                "вычитаем уже выплаченное; ниже нуля не опускаем.",
-            ),
-            (
-                "<b>remaining_days<sub>i</sub></b> = max(1095 − age<sub>i</sub>, 0)",
-                "Сколько дней горизонта жизни (~3 года) ещё осталось "
-                "с даты t0 до t_calc.",
-            ),
-            (
-                "<b>midpoint_days<sub>i</sub></b> = remaining_days<sub>i</sub> / 2",
-                "Упрощение: будущий хвост считаем поступившим "
-                "в середине оставшегося окна.",
-            ),
-            (
-                "<b>Yult<sub>i</sub></b> = paid_to_date<sub>i</sub> + "
-                "observed_PSR<sub>i</sub> + "
-                "remaining<sub>i</sub> / (1+r)<sup>midpoint_days<sub>i</sub>/365</sup>",
-                "Итоговый расход инцидента: касса + факт ПСР + "
-                "дисконтированный остаток хвоста.",
-            ),
-        ],
-        f"Lifetime NPV-окно — 1095 дней (~3 года). "
-        f"В этом прогоне: q при соглашении = {result.residual_share:.0%}, "
-        f"r = {result.discount_rate:.0%}.",
-        symbols=[
-            ("i", "инцидент (единица ITT после схлопа убытков)"),
-            ("OD", "СуммаОсновногоДолгаЗаявлено"),
-            ("q<sub>i</sub>", f"1 без соглашения; {result.residual_share:.0%} при соглашении "
-             "(режет только ещё не выплаченный хвост)"),
-            ("r", f"годовая ставка дисконта ({result.discount_rate:.0%})"),
-            ("age<sub>i</sub>", "t_calc − t0, дни"),
-            ("t0", "дата вызова модели или ДатаЗаявления"),
-            ("NPV", "приведение будущих рублей хвоста к сегодняшним"),
-        ],
-    )}
+    {
+        _formula(
+            "Построение исхода каждого убытка i",
+            [
+                (
+                    "<b>paid_to_date<sub>i</sub></b> = "
+                    "numeric(СуммаПлатежа<sub>i</sub>, missing=0)",
+                    "Уже выплаченная касса по первичным убыткам инцидента "
+                    "(пропуски считаем нулём).",
+                ),
+                (
+                    "<b>base<sub>i</sub></b> = "
+                    "k<sub>U,pilot</sub>×OD<sub>i</sub>, если OD&gt;0; "
+                    "иначе m<sub>U,pilot</sub>",
+                    "База ожидаемого ПСР: от заявленного ОД через k_U, "
+                    "либо средний положительный ПСР из ретро, если ОД нет.",
+                ),
+                (
+                    "<b>expected_open_PSR<sub>i</sub></b> = "
+                    "p<sub>U,pilot</sub>×"
+                    "(base<sub>i</sub> + e<sub>U,pilot</sub>)",
+                    "Сколько ПСР (с оргвзносами) ожидали бы «с нуля» "
+                    "по ретро-пилоту.",
+                ),
+                (
+                    "<b>observed_PSR<sub>i</sub></b> = "
+                    "претензия<sub>i</sub> + "
+                    "ФУ<sub>i</sub> + суд<sub>i</sub>",
+                    "Уже выплаченный ПСР по всем убыткам инцидента "
+                    "(не только по строке «первичный»).",
+                ),
+                (
+                    "<b>remaining<sub>i</sub></b> = "
+                    "max(q<sub>i</sub>×expected_open_PSR<sub>i</sub> "
+                    "− observed_PSR<sub>i</sub>, 0)",
+                    "Ещё не случившийся хвост: от ретро берём долю q, "
+                    "вычитаем уже выплаченное; ниже нуля не опускаем.",
+                ),
+                (
+                    "<b>remaining_days<sub>i</sub></b> = "
+                    "max(1095 − age<sub>i</sub>, 0)",
+                    "Сколько дней горизонта жизни (~3 года) ещё осталось "
+                    "с даты t0 до t_calc.",
+                ),
+                (
+                    "<b>midpoint_days<sub>i</sub></b> = "
+                    "remaining_days<sub>i</sub> / 2",
+                    "Упрощение: будущий хвост считаем поступившим "
+                    "в середине оставшегося окна.",
+                ),
+                (
+                    "<b>Yult<sub>i</sub></b> = paid_to_date<sub>i</sub> + "
+                    "observed_PSR<sub>i</sub> + "
+                    "remaining<sub>i</sub> / "
+                    "(1+r)<sup>midpoint_days<sub>i</sub>/365</sup>",
+                    "Итоговый расход инцидента: касса + факт ПСР + "
+                    "дисконтированный остаток хвоста.",
+                ),
+            ],
+            f"Lifetime NPV-окно — 1095 дней (~3 года). "
+            f"В этом прогоне: q при соглашении = {result.residual_share:.0%}, "
+            f"r = {result.discount_rate:.0%}.",
+            symbols=[
+                ("i", "инцидент (единица ITT после схлопа убытков)"),
+                ("OD", "СуммаОсновногоДолгаЗаявлено"),
+                (
+                    "q<sub>i</sub>",
+                    f"1 без соглашения; {result.residual_share:.0%} "
+                    f"при соглашении "
+                    "(режет только ещё не выплаченный хвост)",
+                ),
+                ("r", f"годовая ставка дисконта ({result.discount_rate:.0%})"),
+                ("age<sub>i</sub>", "t_calc − t0, дни"),
+                ("t0", "дата вызова модели или ДатаЗаявления"),
+                ("NPV", "приведение будущих рублей хвоста к сегодняшним"),
+            ],
+        )
+    }
     <h3>Распределения control vs model</h3>
     <p class="muted">Плотности по ключевым полям расчёта финэффекта.</p>
     {_safe_feature_distributions(result.frame)}
@@ -2456,174 +2618,199 @@ def build_monitoring_html(
       Yult ≈ 50 000 + 20 000 + 77 821 = 147 821</div>
     </div>
     <h3>Итоги control / model</h3>
-    {_table(
-      result.group_summary,
-      columns={
-        "horizon": _c("H", "Горизонт: ult (=Yult)"),
-        "group": _c(
-            "group",
-            "control (Result=−100) или model (Result∈{{0,1}})",
-        ),
-        "n": _c("n", "Число инцидентов в группе"),
-        "sum_cost": _c(
-            "Σ Yult",
-            "Сумма Yult по группе, ₽",
-            "Σ_i∈group Yult_i",
-        ),
-        "mean_cost": _c(
-            "mean Yult",
-            "Средний Yult на инцидент, ₽",
-            "sum_cost / n",
-        ),
-      },
-      rows=[
-        "Сначала control, затем model.",
-        "Единица строки после дедупа/схлопывания — инцидент.",
-      ],
-      notes=[
-        "Yult = paid (Σ СуммаПлатежа) + observed_PSR + NPV(remaining).",
-      ],
-    )}
+    {
+        _table(
+            result.group_summary,
+            columns={
+                "horizon": _c("H", "Горизонт: ult (=Yult)"),
+                "group": _c(
+                    "group",
+                    "control (Result=−100) или model (Result∈{{0,1}})",
+                ),
+                "n": _c("n", "Число инцидентов в группе"),
+                "sum_cost": _c(
+                    "Σ Yult",
+                    "Сумма Yult по группе, ₽",
+                    "Σ_i∈group Yult_i",
+                ),
+                "mean_cost": _c(
+                    "mean Yult",
+                    "Средний Yult на инцидент, ₽",
+                    "sum_cost / n",
+                ),
+            },
+            rows=[
+                "Сначала control, затем model.",
+                "Единица строки после дедупа/схлопывания — инцидент.",
+            ],
+            notes=[
+                "Yult = paid (Σ СуммаПлатежа) + "
+                "observed_PSR + NPV(remaining).",
+            ],
+        )
+    }
   </div>
 
   <h2>7. ITT по филиалам и неопределённость</h2>
   <div class="card">
     <p>Веса фиксируются по всей eligible-популяции филиала, а не по размеру
     control/model.</p>
-    {_table(
-      result.effect_summary,
-      columns={
-        "horizon": _c("H", "Горизонт: ult"),
-        "effect_per_case": _c(
-            "ITT страт",
-            "Стратифицированный ITT, ₽/инцидент",
-            "Σ_f w_f · (mean_c,f − mean_m,f), w_f = N_f/Σ N_g",
-        ),
-        "unstratified_effect": _c(
-            "ITT без страт",
-            "Разница средних без весов филиалов, ₽",
-            "mean(YH|control) − mean(YH|model)",
-        ),
-        "n_weighted": _c(
-            "N",
-            "Число eligible-инцидентов (сумма весов филиалов)",
-            "Σ_f N_f",
-        ),
-        "n_filials": _c("филиалы", "Число филиалов с парой control и model"),
-        "ci_low": _c("CI low", "2.5% квантиль bootstrap ITT, ₽"),
-        "ci_high": _c("CI high", "97.5% квантиль bootstrap ITT, ₽"),
-        "n_bootstrap": _c("n boot", "Число успешных bootstrap-повторений"),
-      },
-      rows=[
-        "Одна строка на горизонт ult.",
-      ],
-      notes=[
-        "Плюс = control дороже model = экономия модели (ITT).",
-      ],
-    )}
+    {
+        _table(
+            result.effect_summary,
+            columns={
+                "horizon": _c("H", "Горизонт: ult"),
+                "effect_per_case": _c(
+                    "ITT страт",
+                    "Стратифицированный ITT, ₽/инцидент",
+                    "Σ_f w_f · (mean_c,f − mean_m,f), w_f = N_f/Σ N_g",
+                ),
+                "unstratified_effect": _c(
+                    "ITT без страт",
+                    "Разница средних без весов филиалов, ₽",
+                    "mean(YH|control) − mean(YH|model)",
+                ),
+                "n_weighted": _c(
+                    "N",
+                    "Число eligible-инцидентов (сумма весов филиалов)",
+                    "Σ_f N_f",
+                ),
+                "n_filials": _c(
+                    "филиалы", "Число филиалов с парой control и model"
+                ),
+                "ci_low": _c("CI low", "2.5% квантиль bootstrap ITT, ₽"),
+                "ci_high": _c("CI high", "97.5% квантиль bootstrap ITT, ₽"),
+                "n_bootstrap": _c(
+                    "n boot", "Число успешных bootstrap-повторений"
+                ),
+            },
+            rows=[
+                "Одна строка на горизонт ult.",
+            ],
+            notes=[
+                "Плюс = control дороже model = экономия модели (ITT).",
+            ],
+        )
+    }
     <h3>Вклад филиалов</h3>
-    {_table(
-      result.filial_effects,
-      columns={
-        "horizon": _c("H", "Горизонт"),
-        "filial": _c("filial", "Филиал"),
-        "n": _c("n", "Инциденты филиала (control+model)"),
-        "n_control": _c("n_c", "Число инцидентов control"),
-        "n_model": _c("n_m", "Число инцидентов model"),
-        "mean_control": _c(
-            "mean_c",
-            "Средний YH в control, ₽",
-            "mean(YH | control, filial)",
-        ),
-        "mean_model": _c(
-            "mean_m",
-            "Средний YH в model, ₽",
-            "mean(YH | model, filial)",
-        ),
-        "effect_control_minus_model": _c(
-            "effect_f",
-            "Локальный ITT филиала, ₽",
-            "mean_control − mean_model",
-        ),
-      },
-      rows=[
-        "Одна строка на пару горизонт × филиал.",
-        "Филиал без control или без model в стратифицированный ITT не входит.",
-      ],
-      notes=[
-        "Вклад филиала в ITT страт: contribution_f = w_f × effect_f "
-        "(колонки contribution в этой таблице нет).",
-      ],
-    )}
+    {
+        _table(
+            result.filial_effects,
+            columns={
+                "horizon": _c("H", "Горизонт"),
+                "filial": _c("filial", "Филиал"),
+                "n": _c("n", "Инциденты филиала (control+model)"),
+                "n_control": _c("n_c", "Число инцидентов control"),
+                "n_model": _c("n_m", "Число инцидентов model"),
+                "mean_control": _c(
+                    "mean_c",
+                    "Средний YH в control, ₽",
+                    "mean(YH | control, filial)",
+                ),
+                "mean_model": _c(
+                    "mean_m",
+                    "Средний YH в model, ₽",
+                    "mean(YH | model, filial)",
+                ),
+                "effect_control_minus_model": _c(
+                    "effect_f",
+                    "Локальный ITT филиала, ₽",
+                    "mean_control − mean_model",
+                ),
+            },
+            rows=[
+                "Одна строка на пару горизонт × филиал.",
+                "Филиал без control или без model "
+                "в стратифицированный ITT не входит.",
+            ],
+            notes=[
+                "Вклад филиала в ITT страт: contribution_f = w_f × effect_f "
+                "(колонки contribution в этой таблице нет).",
+            ],
+        )
+    }
     <h3>Филиалы на внимании</h3>
     <p>Показываем филиалы, где доля соглашений в control выше, чем в model,
     и/или ITT-эффект control−model отрицательный (model дороже).</p>
-    {_table(
-      result.attention_filials,
-      columns={
-        "filial": _c("filial", "Филиал"),
-        "agreement_share_control": _c(
-            "agr_c %",
-            "Доля соглашений в control, %",
-        ),
-        "agreement_share_model": _c(
-            "agr_m %",
-            "Доля соглашений в model, %",
-        ),
-        "agreement_gap_pp": _c(
-            "gap п.п.",
-            "Разрыв долей соглашений, п.п.",
-            "agreement_share_control − agreement_share_model",
-        ),
-        "negative_effect_horizons": _c(
-            "H<0",
-            "Горизонты с effect_f < 0",
-        ),
-        "min_effect_control_minus_model": _c(
-            "min effect",
-            "Минимальный effect_f по горизонтам, ₽",
-            "min_H effect_f",
-        ),
-        "flags": _c(
-            "flags",
-            "agreement_control_gt_model и/или negative_itt",
-            "gap_pp&gt;0 → agreement_control_gt_model; "
-            "effect_f&lt;0 → negative_itt",
-        ),
-      },
-      rows=[
-        "Пустая таблица означает, что таких филиалов нет.",
-      ],
-    )}
-    {_formula(
-        "95% CI: двухчастный bootstrap",
-        [
-            (
-                "1) ретро incident-level строки resample → пересчёт p_U, k_U, m_U, e_U;",
-                "Случайно пересобираем ретро-строки (с возвращением) и заново "
-                "считаем терминальные коэффициенты — учитываем их неопределённость.",
-            ),
-            (
-                "2) текущая витрина resample кластерами по НомерИнцидент → пересчёт Y и ITT;",
-                "Пересобираем текущие инциденты целиком (кластер = инцидент), "
-                "пересчитываем Yult и стратифицированный effect(H).",
-            ),
-            (
-                "CI = 2.5% и 97.5% квантили bootstrap effect(H).",
-                "Интервал, в котором лежит 95% пересчитанных эффектов; "
-                "если содержит 0 — экономия статистически не подтверждена.",
-            ),
-        ],
-        f"ITT: запрошено {result.bootstrap_iterations} итераций. "
-        f"Сценарий 100% compliance: "
-        f"{result.bootstrap_compliance_iterations} итераций. "
-        "Bootstrap параллелится (bootstrap_n_jobs); прогресс — в tqdm.",
-        symbols=[
-            ("bootstrap", "многократный пересчёт на случайных выборках с возвращением"),
-            ("effect(H)", "тот же стратифицированный ITT, что в §1"),
-            ("CI", "доверительный интервал (здесь — процентильный 95%)"),
-        ],
-    )}
+    {
+        _table(
+            result.attention_filials,
+            columns={
+                "filial": _c("filial", "Филиал"),
+                "agreement_share_control": _c(
+                    "agr_c %",
+                    "Доля соглашений в control, %",
+                ),
+                "agreement_share_model": _c(
+                    "agr_m %",
+                    "Доля соглашений в model, %",
+                ),
+                "agreement_gap_pp": _c(
+                    "gap п.п.",
+                    "Разрыв долей соглашений, п.п.",
+                    "agreement_share_control − agreement_share_model",
+                ),
+                "negative_effect_horizons": _c(
+                    "H<0",
+                    "Горизонты с effect_f < 0",
+                ),
+                "min_effect_control_minus_model": _c(
+                    "min effect",
+                    "Минимальный effect_f по горизонтам, ₽",
+                    "min_H effect_f",
+                ),
+                "flags": _c(
+                    "flags",
+                    "agreement_control_gt_model и/или negative_itt",
+                    "gap_pp&gt;0 → agreement_control_gt_model; "
+                    "effect_f&lt;0 → negative_itt",
+                ),
+            },
+            rows=[
+                "Пустая таблица означает, что таких филиалов нет.",
+            ],
+        )
+    }
+    {
+        _formula(
+            "95% CI: двухчастный bootstrap",
+            [
+                (
+                    "1) ретро incident-level строки resample → "
+                    "пересчёт p_U, k_U, m_U, e_U;",
+                    "Случайно пересобираем ретро-строки (с возвращением) "
+                    "и заново считаем терминальные коэффициенты — "
+                    "учитываем их неопределённость.",
+                ),
+                (
+                    "2) текущая витрина resample кластерами "
+                    "по НомерИнцидент → пересчёт Y и ITT;",
+                    "Пересобираем текущие инциденты целиком "
+                    "(кластер = инцидент), "
+                    "пересчитываем Yult и стратифицированный effect(H).",
+                ),
+                (
+                    "CI = 2.5% и 97.5% квантили bootstrap effect(H).",
+                    "Интервал, в котором лежит 95% пересчитанных эффектов; "
+                    "если содержит 0 — экономия статистически "
+                    "не подтверждена.",
+                ),
+            ],
+            f"ITT: запрошено {result.bootstrap_iterations} итераций. "
+            f"Сценарий 100% compliance: "
+            f"{result.bootstrap_compliance_iterations} итераций. "
+            "Bootstrap параллелится (bootstrap_n_jobs); прогресс — в tqdm.",
+            symbols=[
+                (
+                    "bootstrap",
+                    "многократный пересчёт на случайных выборках "
+                    "с возвращением",
+                ),
+                ("effect(H)", "тот же стратифицированный ITT, что в §1"),
+                ("CI", "доверительный интервал (здесь — процентильный 95%)"),
+            ],
+        )
+    }
   </div>
 
   <h2>8. Рекомендованные доплаты и факт оплаты</h2>
@@ -2632,65 +2819,69 @@ def build_monitoring_html(
     (фактическая доплата; флаг «Выплата по модели» — 0/1).
     Отдельно — объём <code>Сумма рекомендованная к доплате по модели</code>
     и факт кассы: <b>СуммаПлатежа &gt; 0</b>. Описание, не ITT.</p>
-  {_table(
-      result.recommended_extra_summary,
-      columns={
-        "segment": _c(
-            "segment",
-            "control / model / model_result_1 (риск) / model_result_0",
-        ),
-        "n": _c("n", "Число инцидентов в сегменте"),
-        "sum_model_payout": _c(
-            "Σ выплата",
-            "Сумма фактических доплат по модели, ₽",
-            "Σ Иные затраты",
-        ),
-        "n_recommended_gt0": _c(
-            "n рек.>0",
-            "Инциденты с рекомендованной доплатой &gt; 0",
-        ),
-        "sum_recommended_extra": _c(
-            "Σ рек.",
-            "Сумма рекомендованных доплат, ₽",
-            "Σ Сумма рекомендованная к доплате по модели",
-        ),
-        "n_paid_gt0": _c(
-            "n paid>0",
-            "Инциденты с СуммаПлатежа &gt; 0 (факт оплаты)",
-        ),
-        "share_paid_gt0": _c(
-            "paid %",
-            "Доля инцидентов с СуммаПлатежа &gt; 0, %",
-            "100 × mean(СуммаПлатежа &gt; 0)",
-        ),
-        "n_recommended_and_paid": _c(
-            "n рек.∩paid",
-            "Рекомендация &gt; 0 и СуммаПлатежа &gt; 0",
-        ),
-        "sum_recommended_paid": _c(
-            "Σ рек. paid",
-            "Σ рекомендации на инцидентах с СуммаПлатежа &gt; 0, ₽",
-        ),
-        "sum_recommended_unpaid": _c(
-            "Σ рек. unpaid",
-            "Σ рекомендации на инцидентах с СуммаПлатежа = 0, ₽",
-        ),
-        "descriptive_only": _c(
-            "desc only",
-            "true: только описание, не causal effect",
-        ),
-      },
-      rows=[
-        "control — Result=−100; model — Result∈{0,1}.",
-        "model_result_1 — model с Result=1 (флаг риска / рекомендация).",
-        "model_result_0 — model с Result=0.",
-        "Σ выплата = Иные затраты; флаг «Выплата по модели» сам по себе не сумма.",
-      ],
-      notes=[
-        "У control Σ выплаты по модели обычно ≈ 0.",
-        "Не интерпретировать Σ рек. / Σ выплату как экономию ITT.",
-      ],
-    )}
+  {
+        _table(
+            result.recommended_extra_summary,
+            columns={
+                "segment": _c(
+                    "segment",
+                    "control / model / model_result_1 (риск) / model_result_0",
+                ),
+                "n": _c("n", "Число инцидентов в сегменте"),
+                "sum_model_payout": _c(
+                    "Σ выплата",
+                    "Сумма фактических доплат по модели, ₽",
+                    "Σ Иные затраты",
+                ),
+                "n_recommended_gt0": _c(
+                    "n рек.>0",
+                    "Инциденты с рекомендованной доплатой &gt; 0",
+                ),
+                "sum_recommended_extra": _c(
+                    "Σ рек.",
+                    "Сумма рекомендованных доплат, ₽",
+                    "Σ Сумма рекомендованная к доплате по модели",
+                ),
+                "n_paid_gt0": _c(
+                    "n paid>0",
+                    "Инциденты с СуммаПлатежа &gt; 0 (факт оплаты)",
+                ),
+                "share_paid_gt0": _c(
+                    "paid %",
+                    "Доля инцидентов с СуммаПлатежа &gt; 0, %",
+                    "100 × mean(СуммаПлатежа &gt; 0)",
+                ),
+                "n_recommended_and_paid": _c(
+                    "n рек.∩paid",
+                    "Рекомендация &gt; 0 и СуммаПлатежа &gt; 0",
+                ),
+                "sum_recommended_paid": _c(
+                    "Σ рек. paid",
+                    "Σ рекомендации на инцидентах с СуммаПлатежа &gt; 0, ₽",
+                ),
+                "sum_recommended_unpaid": _c(
+                    "Σ рек. unpaid",
+                    "Σ рекомендации на инцидентах с СуммаПлатежа = 0, ₽",
+                ),
+                "descriptive_only": _c(
+                    "desc only",
+                    "true: только описание, не causal effect",
+                ),
+            },
+            rows=[
+                "control — Result=−100; model — Result∈{0,1}.",
+                "model_result_1 — model с Result=1 "
+                "(флаг риска / рекомендация).",
+                "model_result_0 — model с Result=0.",
+                "Σ выплата = Иные затраты; "
+                "флаг «Выплата по модели» сам по себе не сумма.",
+            ],
+            notes=[
+                "У control Σ выплаты по модели обычно ≈ 0.",
+                "Не интерпретировать Σ рек. / Σ выплату как экономию ITT.",
+            ],
+        )
+    }
   </div>
 
   <h2>8b. Mean / median выплат и доплат</h2>
@@ -2698,49 +2889,55 @@ def build_monitoring_html(
     <p><code>СуммаПлатежа</code> — по всем инцидентам группы.
     <code>Иные затраты</code> — фактическая доплата только где
     <b>Выплата по модели = 1</b>.</p>
-    {_table(
-      result.payment_descriptives,
-      columns={
-        "metric": _c("metric", "СуммаПлатежа или Иные затраты"),
-        "segment": _c("segment", "control / model / all"),
-        "filter": _c("filter", "Условие отбора строк"),
-        "n": _c("n", "Число инцидентов"),
-        "mean": _c("mean", "Среднее, ₽"),
-        "median": _c("median", "Медиана, ₽"),
-      },
-      rows=[
-        "СуммаПлатежа: filter=all, сегменты control и model.",
-        "Иные затраты: filter=Выплата по модели=1; control, model и all.",
-      ],
-    )}
+    {
+        _table(
+            result.payment_descriptives,
+            columns={
+                "metric": _c("metric", "СуммаПлатежа или Иные затраты"),
+                "segment": _c("segment", "control / model / all"),
+                "filter": _c("filter", "Условие отбора строк"),
+                "n": _c("n", "Число инцидентов"),
+                "mean": _c("mean", "Среднее, ₽"),
+                "median": _c("median", "Медиана, ₽"),
+            },
+            rows=[
+                "СуммаПлатежа: filter=all, сегменты control и model.",
+                "Иные затраты: filter=Выплата по модели=1; "
+                "control, model и all.",
+            ],
+        )
+    }
   </div>
 
   <h2>8c. Рост N для CI без нуля</h2>
   <div class="card">
     <p>Приближение: полуширина 95% CI сжимается как 1/√k при росте выборки в k раз
     (тот же ITT на инцидент и та же доля model/control).</p>
-    {_table(
-      result.sample_size_guidance,
-      columns={
-        "horizon": _c("H", "Горизонт ITT"),
-        "n_current": _c("N now", "Текущее число eligible-инцидентов"),
-        "effect_per_case": _c("ITT", "Точечный ITT, ₽/инцидент"),
-        "ci_low": _c("CI low", "Нижняя граница 95% CI"),
-        "ci_high": _c("CI high", "Верхняя граница 95% CI"),
-        "ci_halfwidth": _c("half", "(CI high − CI low) / 2"),
-        "already_excludes_0": _c("CI>0?", "true, если ci_low > 0"),
-        "n_multiplier": _c(
-            "k",
-            "Во сколько раз вырастить N",
-            "(half / effect)^2",
-        ),
-        "n_needed": _c("N need", "N_current × k"),
-        "note": _c("note", "Пояснение / ограничение"),
-      },
-      notes=[
-        "Если точечный ITT ≤ 0, рост N сам по себе не выведет CI выше 0.",
-      ],
-    )}
+    {
+        _table(
+            result.sample_size_guidance,
+            columns={
+                "horizon": _c("H", "Горизонт ITT"),
+                "n_current": _c("N now", "Текущее число eligible-инцидентов"),
+                "effect_per_case": _c("ITT", "Точечный ITT, ₽/инцидент"),
+                "ci_low": _c("CI low", "Нижняя граница 95% CI"),
+                "ci_high": _c("CI high", "Верхняя граница 95% CI"),
+                "ci_halfwidth": _c("half", "(CI high − CI low) / 2"),
+                "already_excludes_0": _c("CI>0?", "true, если ci_low > 0"),
+                "n_multiplier": _c(
+                    "k",
+                    "Во сколько раз вырастить N",
+                    "(half / effect)^2",
+                ),
+                "n_needed": _c("N need", "N_current × k"),
+                "note": _c("note", "Пояснение / ограничение"),
+            },
+            notes=[
+                "Если точечный ITT ≤ 0, "
+                "рост N сам по себе не выведет CI выше 0.",
+            ],
+        )
+    }
   </div>
 
   <h2>9. Non-compliance</h2>
@@ -2748,181 +2945,227 @@ def build_monitoring_html(
     <h3>A. As-complied — только описательная диагностика (Yult)</h3>
     <p>Сравнение внутри model и <code>РезультатПроверки=1</code> по Yult.
     Не является причинным эффектом.</p>
-    {_table(
-      result.compliance_a,
-      columns={
-        "horizon": _c("H", "Только ult"),
-        "compliance": _c("compliance", "complied или not_complied"),
-        "n": _c("n", "Число инцидентов"),
-        "agreement_share": _c(
-            "agr %",
-            "Доля соглашений внутри группы, %",
-        ),
-        "mean_cost": _c(
-            "mean Yult",
-            "Средний Yult, ₽/инцидент",
-            "mean(Yult | compliance)",
-        ),
-        "descriptive_only": _c(
-            "desc only",
-            "true: только описание, не causal effect",
-        ),
-      },
-      rows=[
-        "complied — рекомендация исполнена (Выплата по модели=1)",
-        "not_complied — рекомендация не исполнена",
-        "База: model и РезультатПроверки=1.",
-      ],
-    )}
+    {
+        _table(
+            result.compliance_a,
+            columns={
+                "horizon": _c("H", "Только ult"),
+                "compliance": _c("compliance", "complied или not_complied"),
+                "n": _c("n", "Число инцидентов"),
+                "agreement_share": _c(
+                    "agr %",
+                    "Доля соглашений внутри группы, %",
+                ),
+                "mean_cost": _c(
+                    "mean Yult",
+                    "Средний Yult, ₽/инцидент",
+                    "mean(Yult | compliance)",
+                ),
+                "descriptive_only": _c(
+                    "desc only",
+                    "true: только описание, не causal effect",
+                ),
+            },
+            rows=[
+                "complied — рекомендация исполнена (Выплата по модели=1)",
+                "not_complied — рекомендация не исполнена",
+                "База: model и РезультатПроверки=1.",
+            ],
+        )
+    }
     <h3>B. Механический сценарий 100% исполнения</h3>
-    {_formula(
-        "Контракт сценария",
-        [
-            (
-                "<b>forced_extra<sub>i</sub></b> = рекомендованная доплата, если "
-                "model, result=1 и Выплата по модели≠1; иначе 0",
-                "Доплата, которую «доначисляем» в сценарии тем, "
-                "кому модель рекомендовала платить, а по факту не выплатили.",
-            ),
-            (
-                "<b>paid_100<sub>i</sub></b> = СуммаПлатежа<sub>i</sub> + forced_extra<sub>i</sub>",
-                "Касса в сценарии 100% исполнения: факт + вынужденная доплата.",
-            ),
-            (
-                "для всех model/result=1: q<sub>i</sub>=7%; затем Yult_100",
-                "Всем рисковым model-инцидентам ставим остаток ПСР как при соглашении "
-                "и считаем исход Yult_100 по той же схеме, что Yult.",
-            ),
-            (
-                "<b>effect_100</b> = stratified mean(control actual) − mean(model scenario)",
-                "Сценарный ITT: факт ручейка минус сценарий модели, "
-                "снова со стратификацией по филиалу.",
-            ),
-        ],
-        "Сценарная механика, не LATE/IV. CI — отдельный bootstrap на Yult_100.",
-        symbols=[
-            ("Yult_100", "Yult в сценарии «всегда исполняли рекомендацию»"),
-            ("effect_100", "ITT этого сценария, ₽/инцидент"),
-            ("result=1", "модель ответила «есть ПСР» / риск"),
-            ("Выплата по модели≠1", "рекомендацию фактически не исполнили"),
-        ],
-    )}
-    {_table(
-      result.compliance_b,
-      columns={
-        "horizon": _c("H", "Горизонт сценария 100% compliance"),
-        "effect_per_case": _c(
-            "ITT_100",
-            "Сценарный ITT: control actual − model scenario, ₽/инцидент",
-            "Σ_f w_f · (mean_c actual − mean_m scenario)",
-        ),
-        "unstratified_effect": _c(
-            "ITT_100 без страт",
-            "Та же разность без стратификации, ₽/инцидент",
-            "mean(control actual) − mean(model scenario)",
-        ),
-        "n_weighted": _c("N", "Сумма весов филиалов (eligible-инциденты)"),
-        "n_filials": _c("филиалы", "Число филиалов в расчёте"),
-        "ci_low": _c("CI low", "2.5% квантиль bootstrap сценария, ₽"),
-        "ci_high": _c("CI high", "97.5% квантиль bootstrap сценария, ₽"),
-        "n_bootstrap": _c("n boot", "Число успешных bootstrap-повторений"),
-        "scenario": _c("scenario", "Описание сценария"),
-      },
-      rows=[
-        "Одна строка на горизонт сценария 100% исполнения.",
-      ],
-    )}
+    {
+        _formula(
+            "Контракт сценария",
+            [
+                (
+                    "<b>forced_extra<sub>i</sub></b> = "
+                    "рекомендованная доплата, если "
+                    "model, result=1 и Выплата по модели≠1; иначе 0",
+                    "Доплата, которую «доначисляем» в сценарии тем, "
+                    "кому модель рекомендовала платить, "
+                    "а по факту не выплатили.",
+                ),
+                (
+                    "<b>paid_100<sub>i</sub></b> = "
+                    "СуммаПлатежа<sub>i</sub> + forced_extra<sub>i</sub>",
+                    "Касса в сценарии 100% исполнения: "
+                    "факт + вынужденная доплата.",
+                ),
+                (
+                    "для всех model/result=1: q<sub>i</sub>=7%; "
+                    "затем Yult_100",
+                    "Всем рисковым model-инцидентам ставим остаток ПСР "
+                    "как при соглашении "
+                    "и считаем исход Yult_100 по той же схеме, что Yult.",
+                ),
+                (
+                    "<b>effect_100</b> = stratified mean(control actual) − "
+                    "mean(model scenario)",
+                    "Сценарный ITT: факт ручейка минус сценарий модели, "
+                    "снова со стратификацией по филиалу.",
+                ),
+            ],
+            "Сценарная механика, не LATE/IV. "
+            "CI — отдельный bootstrap на Yult_100.",
+            symbols=[
+                (
+                    "Yult_100",
+                    "Yult в сценарии «всегда исполняли рекомендацию»",
+                ),
+                ("effect_100", "ITT этого сценария, ₽/инцидент"),
+                ("result=1", "модель ответила «есть ПСР» / риск"),
+                (
+                    "Выплата по модели≠1",
+                    "рекомендацию фактически не исполнили",
+                ),
+            ],
+        )
+    }
+    {
+        _table(
+            result.compliance_b,
+            columns={
+                "horizon": _c("H", "Горизонт сценария 100% compliance"),
+                "effect_per_case": _c(
+                    "ITT_100",
+                    "Сценарный ITT: control actual − model scenario, "
+                    "₽/инцидент",
+                    "Σ_f w_f · (mean_c actual − mean_m scenario)",
+                ),
+                "unstratified_effect": _c(
+                    "ITT_100 без страт",
+                    "Та же разность без стратификации, ₽/инцидент",
+                    "mean(control actual) − mean(model scenario)",
+                ),
+                "n_weighted": _c(
+                    "N", "Сумма весов филиалов (eligible-инциденты)"
+                ),
+                "n_filials": _c("филиалы", "Число филиалов в расчёте"),
+                "ci_low": _c("CI low", "2.5% квантиль bootstrap сценария, ₽"),
+                "ci_high": _c(
+                    "CI high", "97.5% квантиль bootstrap сценария, ₽"
+                ),
+                "n_bootstrap": _c(
+                    "n boot", "Число успешных bootstrap-повторений"
+                ),
+                "scenario": _c("scenario", "Описание сценария"),
+            },
+            rows=[
+                "Одна строка на горизонт сценария 100% исполнения.",
+            ],
+        )
+    }
   </div>
 
   <h2>10. Чувствительность</h2>
   <div class="card">
     <p>Сетка: r ∈ {{8%,12%,16%}} и остаток после соглашения q ∈ {{0%,7%,15%}}.</p>
-    {_table(
-      result.sensitivity,
-      columns={
-        "discount_rate": _c("r", "Ставка дисконтирования"),
-        "residual_share": _c("q", "Остаток ПСР после соглашения"),
-        "horizon": _c("H", "Горизонт"),
-        "effect_per_case": _c(
-            "ITT",
-            "ITT на инцидент при этих (r, q), ₽",
-            "stratified ITT(YH | r, q)",
-        ),
-      },
-      rows=[
-        "Каждая строка — одна комбинация (r, q, горизонт).",
-      ],
-    )}
+    {
+        _table(
+            result.sensitivity,
+            columns={
+                "discount_rate": _c("r", "Ставка дисконтирования"),
+                "residual_share": _c("q", "Остаток ПСР после соглашения"),
+                "horizon": _c("H", "Горизонт"),
+                "effect_per_case": _c(
+                    "ITT",
+                    "ITT на инцидент при этих (r, q), ₽",
+                    "stratified ITT(YH | r, q)",
+                ),
+            },
+            rows=[
+                "Каждая строка — одна комбинация (r, q, горизонт).",
+            ],
+        )
+    }
   </div>
 
   <h2>11. Сезонный годовой эффект и сеть</h2>
   <div class="card">
-    {_formula(
-        "Экстраполяция потока",
-        [
-            (
-                "<b>s<sub>m,P</sub></b> = средняя доля месяца m в годовом pilot-потоке ретро",
-                "Какую долю годового потока пилота обычно даёт месяц m "
-                "(сезонность по ретро).",
-            ),
-            (
-                "<b>coverage<sub>m</sub></b> = доля дней месяца m, попавших в окно мониторинга",
-                "Насколько месяц m уже «закрыт» текущим окном пилота "
-                "(0…1).",
-            ),
-            (
-                "<b>seasonal_exposure</b> = Σ<sub>m</sub> coverage<sub>m</sub>×s<sub>m,P</sub>",
-                "Какую долю типичного года мы уже увидели с учётом сезонности.",
-            ),
-            (
-                "<b>N_obs</b> = число eligible current (model+control)",
-                "Размер окна обоих рукавов; нужен для share и N_year.",
-            ),
-            (
-                "<b>N_model_obs</b> = число eligible ∩ model в окне",
-                "Масштаб эффекта на период: только рукав model.",
-            ),
-            (
-                "<b>N_pilot_eligible_year</b> = N_obs / seasonal_exposure",
-                "Оценка годового потока eligible на тех же пилотных филиалах.",
-            ),
-            (
-                "<b>N_model_year_cur</b> = share_model × N_pilot_eligible_year",
-                "Годовой объём model при текущей доле (~50/50).",
-            ),
-            (
-                "<b>network_multiplier</b> = 1 + volume_ratio_NP×risk_ratio_NP",
-                "Во сколько раз больше станет эффект, если тот же ITT на инцидент "
-                "перенести на nonpilot (объём × относительная тяжесть ПСР).",
-            ),
-            (
-                "<b>annual_window</b> = effect_per_case × N_model_obs",
-                "Экономия за окно от назначенных в model.",
-            ),
-            (
-                "<b>annual_network_current</b> = effect_per_case × N_model_year_cur × network_multiplier",
-                "Годовой эффект все филиалы (50/50).",
-            ),
-            (
-                "<b>annual_network_full</b> = effect_per_case × N_pilot_eligible_year × network_multiplier",
-                "Годовой эффект все филиалы (100%).",
-            ),
-            (
-                "<b>annual CI</b> = [ci_low, ci_high] × тот же масштаб N",
-                "Линейный перенос bootstrap CI с уровня инцидента.",
-            ),
-        ],
-        "Горизонт Yult не умножается на 365/30: масштабируется число новых убытков. "
-        "CI годового эффекта — линейный перенос bootstrap CI с уровня убытка.",
-        symbols=[
-            ("m", "месяц года (1…12)"),
-            ("P", "pilot (ретро/мониторинг пилотных филиалов)"),
-            ("NP", "nonpilot (остальные филиалы сети)"),
-            ("effect_per_case", "ITT Yult на один инцидент, ₽"),
-            ("volume_ratio_NP", "отношение объёма nonpilot к pilot"),
-            ("risk_ratio_NP", "отношение средней тяжести ПСР nonpilot к pilot"),
-        ],
-    )}
+    {
+        _formula(
+            "Экстраполяция потока",
+            [
+                (
+                    "<b>s<sub>m,P</sub></b> = "
+                    "средняя доля месяца m в годовом pilot-потоке ретро",
+                    "Какую долю годового потока пилота обычно даёт месяц m "
+                    "(сезонность по ретро).",
+                ),
+                (
+                    "<b>coverage<sub>m</sub></b> = "
+                    "доля дней месяца m, попавших в окно мониторинга",
+                    "Насколько месяц m уже «закрыт» текущим окном пилота "
+                    "(0…1).",
+                ),
+                (
+                    "<b>seasonal_exposure</b> = "
+                    "Σ<sub>m</sub> coverage<sub>m</sub>×s<sub>m,P</sub>",
+                    "Какую долю типичного года мы уже увидели "
+                    "с учётом сезонности.",
+                ),
+                (
+                    "<b>N_obs</b> = число eligible current (model+control)",
+                    "Размер окна обоих рукавов; нужен для share и N_year.",
+                ),
+                (
+                    "<b>N_model_obs</b> = число eligible ∩ model в окне",
+                    "Масштаб эффекта на период: только рукав model.",
+                ),
+                (
+                    "<b>N_pilot_eligible_year</b> = N_obs / seasonal_exposure",
+                    "Оценка годового потока eligible "
+                    "на тех же пилотных филиалах.",
+                ),
+                (
+                    "<b>N_model_year_cur</b> = "
+                    "share_model × N_pilot_eligible_year",
+                    "Годовой объём model при текущей доле (~50/50).",
+                ),
+                (
+                    "<b>network_multiplier</b> = "
+                    "1 + volume_ratio_NP×risk_ratio_NP",
+                    "Во сколько раз больше станет эффект, "
+                    "если тот же ITT на инцидент перенести на nonpilot "
+                    "(объём × относительная тяжесть ПСР).",
+                ),
+                (
+                    "<b>annual_window</b> = effect_per_case × N_model_obs",
+                    "Экономия за окно от назначенных в model.",
+                ),
+                (
+                    "<b>annual_network_current</b> = effect_per_case × "
+                    "N_model_year_cur × network_multiplier",
+                    "Годовой эффект все филиалы (50/50).",
+                ),
+                (
+                    "<b>annual_network_full</b> = effect_per_case × "
+                    "N_pilot_eligible_year × network_multiplier",
+                    "Годовой эффект все филиалы (100%).",
+                ),
+                (
+                    "<b>annual CI</b> = [ci_low, ci_high] × тот же масштаб N",
+                    "Линейный перенос bootstrap CI с уровня инцидента.",
+                ),
+            ],
+            "Горизонт Yult не умножается на 365/30: "
+            "масштабируется число новых убытков. "
+            "CI годового эффекта — линейный перенос bootstrap CI "
+            "с уровня убытка.",
+            symbols=[
+                ("m", "месяц года (1…12)"),
+                ("P", "pilot (ретро/мониторинг пилотных филиалов)"),
+                ("NP", "nonpilot (остальные филиалы сети)"),
+                ("effect_per_case", "ITT Yult на один инцидент, ₽"),
+                ("volume_ratio_NP", "отношение объёма nonpilot к pilot"),
+                (
+                    "risk_ratio_NP",
+                    "отношение средней тяжести ПСР nonpilot к pilot",
+                ),
+            ],
+        )
+    }
     <h3>Зачем сезонность и откуда берутся числа</h3>
     <p>Нужно ответить: «в окне набралось N_obs убытков за неполный год;
     сколько ждать за полный типичный год?» Это <b>число убытков</b>, не сумма выплат.
@@ -2948,30 +3191,32 @@ def build_monitoring_html(
       годовой поток выше при том же N_obs — поэтому и нужна сезонная поправка.</div>
         </div>
     <h3>Сезонные доли и покрытие текущего окна</h3>
-    {_table(
-      result.seasonality,
-      columns={
-        "month": _c("месяц", "Календарный месяц 1–12"),
-        "retro_share": _c(
-            "s_m",
-            "Средняя доля месяца в годовом pilot-потоке ретро",
-            "доля строк месяца m в ретро-пилоте",
-        ),
-        "observed_coverage": _c(
-            "coverage",
-            "Покрытие месяца текущим окном (0–1+)",
-            "доля дней месяца m в окне мониторинга",
-        ),
-        "exposure_contribution": _c(
-            "вклад",
-            "Вклад месяца в seasonal_exposure",
-            "coverage_m × s_m",
-        ),
-      },
-      rows=[
-        "Одна строка на календарный месяц.",
-      ],
-    )}
+    {
+        _table(
+            result.seasonality,
+            columns={
+                "month": _c("месяц", "Календарный месяц 1–12"),
+                "retro_share": _c(
+                    "s_m",
+                    "Средняя доля месяца в годовом pilot-потоке ретро",
+                    "доля строк месяца m в ретро-пилоте",
+                ),
+                "observed_coverage": _c(
+                    "coverage",
+                    "Покрытие месяца текущим окном (0–1+)",
+                    "доля дней месяца m в окне мониторинга",
+                ),
+                "exposure_contribution": _c(
+                    "вклад",
+                    "Вклад месяца в seasonal_exposure",
+                    "coverage_m × s_m",
+                ),
+            },
+            rows=[
+                "Одна строка на календарный месяц.",
+            ],
+        )
+    }
     {_annual_scenarios_section(result)}
   </div>
 
@@ -2993,8 +3238,7 @@ def build_monitoring_html(
     </div>
 </body>
 </html>
-"""
-
+"""  # noqa: E501
 
 
 def _fmt_days(value: Any) -> str:
@@ -3060,7 +3304,11 @@ def _funnel_money_stage(
 
 
 def _path_count(paths: pd.DataFrame | None, segment: str, column: str) -> str:
-    if paths is None or segment not in paths.index or column not in paths.columns:
+    if (
+        paths is None
+        or segment not in paths.index
+        or column not in paths.columns
+    ):
         return "—"
     value = paths.loc[segment, column]
     if pd.isna(value):
@@ -3069,7 +3317,11 @@ def _path_count(paths: pd.DataFrame | None, segment: str, column: str) -> str:
 
 
 def _path_pct(paths: pd.DataFrame | None, segment: str, column: str) -> str:
-    if paths is None or segment not in paths.index or column not in paths.columns:
+    if (
+        paths is None
+        or segment not in paths.index
+        or column not in paths.columns
+    ):
         return "—"
     value = paths.loc[segment, column]
     if pd.isna(value):
@@ -3160,7 +3412,9 @@ def build_conclusion_body_from_result(
     if "annual_window" in ann_ult.index and pd.notna(ann_ult["annual_window"]):
         save_window = float(ann_ult["annual_window"])
         save_window_lo = float(ann_ult.get("annual_window_ci_low", lo_y * n_m))
-        save_window_hi = float(ann_ult.get("annual_window_ci_high", hi_y * n_m))
+        save_window_hi = float(
+            ann_ult.get("annual_window_ci_high", hi_y * n_m)
+        )
     else:
         save_window = e_y * n_m
         save_window_lo = lo_y * n_m
@@ -3171,8 +3425,12 @@ def build_conclusion_body_from_result(
     ):
         save_year = float(ann_ult["annual_pilot_current"])
         # CI года ~50%: линейный перенос с /инцидент на N_model_cur
-        save_year_lo = lo_y * n_model_year if np.isfinite(n_model_year) else np.nan
-        save_year_hi = hi_y * n_model_year if np.isfinite(n_model_year) else np.nan
+        save_year_lo = (
+            lo_y * n_model_year if np.isfinite(n_model_year) else np.nan
+        )
+        save_year_hi = (
+            hi_y * n_model_year if np.isfinite(n_model_year) else np.nan
+        )
     else:
         save_year = float(ann_ult["annual_pilot_full"])
         save_year_lo = float(ann_ult["annual_pilot_full_ci_low"])
@@ -3203,9 +3461,11 @@ def build_conclusion_body_from_result(
             )
         elif pd.notna(mult) and float(mult) > 0:
             size_body = (
-                f"Чтобы 95% CI ITT не содержал 0 при том же эффекте на инцидент, "
+                f"Чтобы 95% CI ITT не содержал 0 "
+                f"при том же эффекте на инцидент, "
                 f"нужно увеличить N примерно в <b>{float(mult):.1f}×</b> "
-                f"(с ≈ {_fmt_days(n_cur)} до ≈ {_fmt_days(n_need)} инцидентов). "
+                f"(с ≈ {_fmt_days(n_cur)} до ≈ {_fmt_days(n_need)} "
+                f"инцидентов). "
                 "Приближение: полуширина CI сжимается как 1/√N."
             )
         else:
@@ -3236,10 +3496,14 @@ def build_conclusion_body_from_result(
     court_c = _path_pct(paths, "control", "court_incident_share")
     court_m = _path_pct(paths, "model", "court_incident_share")
     lift_agr = _path_pct(paths, "lift_pp (model - control)", "agreement_share")
-    lift_pret = _path_pct(paths, "lift_pp (model - control)", "pretension_share")
+    lift_pret = _path_pct(
+        paths, "lift_pp (model - control)", "pretension_share"
+    )
     if paths is not None:
         lift_idx = [
-            i for i in paths.index.astype(str) if "lift_pp" in i and "model" in i
+            i
+            for i in paths.index.astype(str)
+            if "lift_pp" in i and "model" in i
         ]
         if lift_idx:
             lift_agr = _path_pct(paths, lift_idx[0], "agreement_share")
@@ -3265,7 +3529,10 @@ def build_conclusion_body_from_result(
     ci_note = (
         "95% CI выше 0 — направление подтверждено"
         if confirmed
-        else "95% CI проходит через 0 — точечная экономия есть, статистически не подтверждена"
+        else (
+            "95% CI проходит через 0 — точечная экономия есть, "
+            "статистически не подтверждена"
+        )
     )
 
     return f"""
@@ -3470,7 +3737,7 @@ def build_conclusion_body_from_result(
       через 0.</li>
     </ul>
   </div>
-"""
+"""  # noqa: E501
 
 
 def build_conclusion_html(
@@ -3514,12 +3781,14 @@ def build_conclusion_html(
   <p class="sub">Сформировано {escape(generated)} · версия {FORMULA_VERSION} ·
   источник <code>{escape(source_label)}</code> ·
   файл <code>{escape(conclusion_name)}</code></p>
-  {_nav(
-    conclusion_name,
-    plan_name=plan_name,
-    report_name=report_name,
-    conclusion_name=conclusion_name,
-  )}
+  {
+        _nav(
+            conclusion_name,
+            plan_name=plan_name,
+            report_name=report_name,
+            conclusion_name=conclusion_name,
+        )
+    }
   {content}
 </div>
 </body>
@@ -3550,7 +3819,7 @@ def write_monitoring_html(
         Path(path),
         build_monitoring_html(
             result,
-        source_label=source_label,
+            source_label=source_label,
             plan_name=plan_name,
             report_name=report_name,
             conclusion_name=conclusion_name,
@@ -3670,24 +3939,28 @@ def write_error_html(
     report_name: str = REPORT_FILENAME,
     conclusion_name: str = CONCLUSION_FILENAME,
 ) -> Path:
-    """Записать диагностический HTML, если расчёт остановлен guard-проверкой."""
+    """Записать диагностический HTML при остановке guard-проверкой."""
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     html = f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"/><title>Ошибка расчёта</title>
 <style>{_CSS}</style></head><body><div class="page">
 <h1>Финансовый эффект не рассчитан</h1>
-{_nav(
-    report_name,
-    plan_name=plan_name,
-    report_name=report_name,
-    conclusion_name=conclusion_name,
-)}
+{
+        _nav(
+            report_name,
+            plan_name=plan_name,
+            report_name=report_name,
+            conclusion_name=conclusion_name,
+        )
+    }
 <p class="sub">Источник <code>{escape(source_label)}</code></p>
-<div class="warning"><b>{escape(type(error).__name__)}</b>: {escape(str(error))}</div>
+<div class="warning"><b>{escape(type(error).__name__)}</b>: {
+        escape(str(error))
+    }</div>
 <p>Guard-проверка остановила расчёт, чтобы HTML не содержал недостоверный эффект.
 Исправьте контракт/данные и сформируйте отчёт повторно.</p>
-</div></body></html>"""
+</div></body></html>"""  # noqa: E501
     return _write(destination, html)
 
 

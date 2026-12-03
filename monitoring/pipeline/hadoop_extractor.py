@@ -8,6 +8,7 @@
 ``pyspark`` в venv обычно нет: берём модули из ``$SPARK_HOME/python``
 (в DAG: ``SPARK_HOME=/usr/local/spark``).
 """
+
 from __future__ import annotations
 
 import glob
@@ -59,7 +60,6 @@ class HadoopExtractor:
         source: Optional[str] = None,
         sql_query: Optional[str] = None,
         columns: Optional[List[str]] = None,
-        to_df: str = "hive_reference.parquet",
         app_name: str = "querulus_monitoring",
         metastore_jars: str = "path:/usr/local/apache-hive-4.0.1-bin/lib/*",
         metastore_version: str = "4.0.1",
@@ -68,32 +68,36 @@ class HadoopExtractor:
         self.source = source
         self.sql_query = sql_query
         self.columns = columns
-        self.to_df = to_df  # legacy name; HDFS cache больше не используем
         self.app_name = app_name
         self.metastore_jars = metastore_jars
         self.metastore_version = metastore_version
         self.java_home = java_home
 
         if source is None and sql_query is None:
-            raise ValueError("Either 'sql_query' or 'source' must be provided.")
+            raise ValueError(
+                "Either 'sql_query' or 'source' must be provided."
+            )
 
-    def spark_to_pandas(self) -> pd.DataFrame:
+    def extract_dataset(self) -> pd.DataFrame:
+        """Прочитать данные, проверить проекцию и закрыть Spark-сессию."""
         if "JAVA_HOME" not in os.environ:
             os.environ["JAVA_HOME"] = self.java_home
-        os.environ["PATH"] = f"{os.environ['JAVA_HOME']}/bin:{os.environ['PATH']}"
+        os.environ["PATH"] = (
+            f"{os.environ['JAVA_HOME']}/bin:{os.environ['PATH']}"
+        )
 
         spark = (
             SparkSession.builder.appName(self.app_name)
             .enableHiveSupport()
             .config("spark.executor.memory", "8g")
             .config("spark.executor.cores", 1)
-            .config("spark.driver.core", "1")
+            .config("spark.driver.cores", "1")
             .config("spark.driver.memory", "8g")
             .config("spark.executor.instances", "4")
             .config("spark.dynamicAllocation.enabled", "false")
             .config("spark.hadoop.hive.exec.dynamic.partition", "true")
             .config(
-                "spark.hadoop.hive.exec.dynamic.partition.mode=nonstrict",
+                "spark.hadoop.hive.exec.dynamic.partition.mode",
                 "nonstrict",
             )
             .config("spark.sql.parquet.int96RebaseModeInWrite", "CORRECTED")
@@ -111,18 +115,12 @@ class HadoopExtractor:
                 df = spark.table(self.source)
 
             if self.columns:
-                available = [f.name for f in df.schema]
-                cols = [c for c in self.columns if c in available]
-                if cols:
-                    df = df.select(*cols)
+                available = {field.name for field in df.schema}
+                missing = [c for c in self.columns if c not in available]
+                if missing:
+                    raise ValueError(f"Requested columns not found: {missing}")
+                df = df.select(*self.columns)
 
             return df.toPandas()
         finally:
             spark.stop()
-
-    def spark_to_pandas_parquet(self) -> pd.DataFrame:
-        """Совместимость со старым именем; HDFS parquet больше не пишем."""
-        return self.spark_to_pandas()
-
-    def extract_dataset(self) -> pd.DataFrame:
-        return self.spark_to_pandas()

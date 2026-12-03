@@ -3,6 +3,7 @@
 Профиль колонок, денежные сверки и кросстабы флагов. Отчёт — только агрегаты
 (без сырых номеров инцидентов) для копипаста из закрытого контура.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -16,11 +17,13 @@ from querulus.fin_effect.excel_synthetic import build_synthetic_claims_excel
 
 DEFAULT_TOLERANCE = 1.0
 
-# pilot = Bpilot без Арх/Марийск (~50% ручеёк); am = Bam только Арх/Марийск (~100%);
-# all = без фильтра филиала. "main" оставлен как алиас pilot.
+# pilot = Bpilot без Арх/Марийск (~50% ручеёк);
+# am = Bam только Арх/Марийск (~100%); all = без фильтра филиала.
+# "main" оставлен как алиас pilot.
 FilialScope = Literal["pilot", "am", "all", "main"]
 
-# Алиасы заголовков со скринов (имена плывут: «к доплате» / «к выплате», «в инциденте»).
+# Алиасы заголовков со скринов: имена плывут («к доплате» / «к выплате»,
+# «в инциденте»).
 COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "incident": (
         "НомерИнцидента",
@@ -48,9 +51,7 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
         "Выплата по модели",
     ),
     # Убытковый флаг (не max по инциденту) — для кейсов применения модели.
-    "model_payout_loss": (
-        "Выплата по модели",
-    ),
+    "model_payout_loss": ("Выплата по модели",),
     "recommended": (
         "Сумма рекомендованная к доплате по модулю",
         "Сумма рекомендованная к выплате по модели",
@@ -75,7 +76,10 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
         "СогласованнаяСуммаКВ",
         "Согласованная сумма КВ",
     ),
-    "od_claimed": ("СуммаОсновногоДолгаЗаявлено", "Сумма основного долга заявлено"),
+    "od_claimed": (
+        "СуммаОсновногоДолгаЗаявлено",
+        "Сумма основного долга заявлено",
+    ),
     "od_paid": (
         "СуммаОсновногоДолгаВыплачено",
         "Сумма основного долга выплачено",
@@ -174,7 +178,13 @@ _ID_HINTS = (
 )
 
 _CANDIDATE_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "paid": ("рекоменд", "платеж", "к выплате", "к доплате", "основного долга"),
+    "paid": (
+        "рекоменд",
+        "платеж",
+        "к выплате",
+        "к доплате",
+        "основного долга",
+    ),
     "flags": (
         "результатпроверки",
         "соглаш",
@@ -184,6 +194,7 @@ _CANDIDATE_KEYWORDS: dict[str, tuple[str, ...]] = {
     "refund": ("формавозмещ", "форма возмещ"),
 }
 
+
 @dataclass(frozen=True)
 class ReconcileSpec:
     """Гипотеза сверки: сумма left_cols ≈ сумма right_cols (допуск в ₽)."""
@@ -192,6 +203,7 @@ class ReconcileSpec:
     left_cols: tuple[str, ...]
     right_cols: tuple[str, ...]
     subset: str | None = None  # None | "I"
+
 
 @dataclass
 class ExploreResult:
@@ -204,6 +216,7 @@ class ExploreResult:
     candidates: dict[str, list[str]] = field(default_factory=dict)
     report: str = ""
 
+
 def load_excel(
     path: str | Path,
     *,
@@ -214,6 +227,7 @@ def load_excel(
     if not path.exists():
         raise FileNotFoundError(f"Excel не найден: {path}")
     return pd.read_excel(path, sheet_name=sheet_name, engine="openpyxl")
+
 
 def load_vitrina_mssql(
     connection: Any | None = None,
@@ -227,7 +241,8 @@ def load_vitrina_mssql(
     Креды — ``OISUU_DB_*`` из ``.env`` / ``env_template`` (как у dataset).
     """
 
-    # Lazy: dataset/io → pymssql/environs; monitoring synthetic не нуждается в SQL.
+    # Lazy: dataset/io → pymssql/environs;
+    # monitoring synthetic не нуждается в SQL.
     from querulus.dataset.load.io import _read_sql, connect_oisuu
 
     own_conn = connection is None
@@ -239,8 +254,9 @@ def load_vitrina_mssql(
         if own_conn and conn is not None:
             conn.close()
 
+
 def enrich_incident_path_flags(df: pd.DataFrame) -> pd.DataFrame:
-    """Агрегировать ФУ/суд и суммы ПСР на весь инцидент; проставить на каждую строку.
+    """Агрегировать ФУ/суд и суммы ПСР на инцидент для каждой строки.
 
     Флаги ``ЕстьОбращениеКФУВИнциденте`` / ``ЕстьОбращениеКСудуВИнциденте`` =
     max по убыткам. Суммы претензия/ФУ/суд — Σ по всем убыткам инцидента
@@ -318,6 +334,7 @@ def enrich_incident_path_flags(df: pd.DataFrame) -> pd.DataFrame:
 
     return out
 
+
 def load_monitoring_frame(
     *,
     source: str = "mssql",
@@ -339,25 +356,28 @@ def load_monitoring_frame(
             raise ValueError("для source='excel' нужен excel_path")
         df = load_excel(excel_path)
     elif src == "synthetic":
-
         df = build_synthetic_claims_excel()
     else:
-        raise ValueError(f"unknown source={source!r}; ожидается mssql|excel|synthetic")
+        raise ValueError(
+            f"unknown source={source!r}; ожидается mssql|excel|synthetic"
+        )
 
     if enrich_incident:
         df = enrich_incident_path_flags(df)
     return df
+
 
 def reconcile_cost_candidates_on_i(
     df: pd.DataFrame,
     *,
     tolerance: float = DEFAULT_TOLERANCE,
 ) -> pd.DataFrame:
-    """Сверка денежных колонок на интервенции I (без СуммаВыплаты — её нет в витрине).
+    """Сверка денежных колонок на интервенции I.
 
+    Без СуммаВыплаты — её нет в витрине.
     Сравнивает ``СуммаКВыплате``, ``СуммаПлатежа``, ``Иные затраты``.
-    ``suggested_cost_col`` — кто лучше совпадает с ``СуммаПлатежа`` (факт кассы);
-    если платежа нет — ``СуммаКВыплате``.
+    ``suggested_cost_col`` — кто лучше совпадает с ``СуммаПлатежа``
+    (факт кассы); если платежа нет — ``СуммаКВыплате``.
     """
     mask = intervention_mask(df)
     n_i = int(mask.sum())
@@ -384,7 +404,9 @@ def reconcile_cost_candidates_on_i(
                     "right": b,
                     "n_i": n_i,
                     "match_share": float(match.mean()) if n_i else np.nan,
-                    "median_abs_delta": float(diff.median()) if n_i else np.nan,
+                    "median_abs_delta": float(diff.median())
+                    if n_i
+                    else np.nan,
                     "mean_abs_delta": float(diff.mean()) if n_i else np.nan,
                 }
             )
@@ -399,7 +421,10 @@ def reconcile_cost_candidates_on_i(
             if cand not in series:
                 continue
             share = float(
-                ((series[cand] - series["СуммаПлатежа"]).abs() <= float(tolerance)).mean()
+                (
+                    (series[cand] - series["СуммаПлатежа"]).abs()
+                    <= float(tolerance)
+                ).mean()
             )
             if share > best_share:
                 best_share = share
@@ -410,7 +435,7 @@ def reconcile_cost_candidates_on_i(
                 f"лучше совпадает с СуммаПлатежа: {best_name} "
                 f"(match={best_share * 100:.1f}% при tol={tolerance})"
             )
-            # если платёж сам близок к обоим — всё равно предпочитаем факт кассы
+            # Если платёж близок к обоим — предпочитаем факт кассы.
             if best_share >= 0.9:
                 suggested = "СуммаПлатежа"
                 note = (
@@ -439,13 +464,14 @@ def reconcile_cost_candidates_on_i(
     table["suggestion_note"] = note
     return table
 
+
 def resolve_column(
     df: pd.DataFrame,
     key_or_name: str,
     *,
     aliases: dict[str, tuple[str, ...]] | None = None,
 ) -> str | None:
-    """Найти колонку по ключу алиасов или точному имени (без учёта регистра)."""
+    """Найти колонку по ключу алиасов или имени без учёта регистра."""
     aliases = aliases or COLUMN_ALIASES
     columns = list(df.columns)
     lower_map = {str(c).strip().lower(): c for c in columns}
@@ -462,6 +488,7 @@ def resolve_column(
             return hit
     return None
 
+
 def resolve_columns(
     df: pd.DataFrame,
     keys: Iterable[str],
@@ -476,6 +503,7 @@ def resolve_columns(
             found.append(col)
     return found
 
+
 def _to_numeric(series: pd.Series) -> pd.Series:
     if pd.api.types.is_numeric_dtype(series):
         return pd.to_numeric(series, errors="coerce")
@@ -487,11 +515,15 @@ def _to_numeric(series: pd.Series) -> pd.Series:
     )
     return pd.to_numeric(cleaned, errors="coerce")
 
+
 def _is_id_like(name: str, nunique: int, nrows: int) -> bool:
     low = name.lower().replace(" ", "")
-    if any(h in low for h in _ID_HINTS) and nunique > max(50, int(0.5 * nrows)):
+    if any(h in low for h in _ID_HINTS) and nunique > max(
+        50, int(0.5 * nrows)
+    ):
         return True
     return False
+
 
 def profile_columns(
     df: pd.DataFrame,
@@ -499,7 +531,10 @@ def profile_columns(
     top_n: int = 10,
     skip_id_values: bool = True,
 ) -> pd.DataFrame:
-    """Профиль колонок: тип, % null, nunique; числа — min/max/mean/median; категории — top-N."""
+    """Профиль колонок: тип, % null, nunique.
+
+    Числа — min/max/mean/median; категории — top-N.
+    """
     nrows = len(df)
     rows: list[dict[str, Any]] = []
     for col in df.columns:
@@ -528,7 +563,11 @@ def profile_columns(
             row["median"] = float(vals.median()) if len(vals) else np.nan
             # Флаги / мало категорий — top counts тоже полезны
             if nunique <= max(top_n * 2, 20):
-                vc = numeric.fillna("__NA__").value_counts(normalize=True).head(top_n)
+                vc = (
+                    numeric.fillna("__NA__")
+                    .value_counts(normalize=True)
+                    .head(top_n)
+                )
                 row["top_values"] = "; ".join(
                     f"{k}={v * 100:.1f}%" for k, v in vc.items()
                 )
@@ -536,15 +575,21 @@ def profile_columns(
             if skip_id_values and _is_id_like(str(col), nunique, nrows):
                 row["top_values"] = "(id-like, values omitted)"
             else:
-                vc = s.fillna("__NA__").astype(str).value_counts(normalize=True).head(top_n)
+                vc = (
+                    s.fillna("__NA__")
+                    .astype(str)
+                    .value_counts(normalize=True)
+                    .head(top_n)
+                )
                 row["top_values"] = "; ".join(
                     f"{k}={v * 100:.1f}%" for k, v in vc.items()
                 )
         rows.append(row)
     return pd.DataFrame(rows)
 
+
 def excluded_filial_mask(df: pd.DataFrame) -> pd.Series:
-    """True на Архангельский / Марийский (и алиасы по EXCLUDED_FILIAL_NEEDLES)."""
+    """True на Архангельский / Марийский и EXCLUDED_FILIAL_NEEDLES."""
     filial_col = resolve_column(df, "filial")
     if filial_col is None:
         return pd.Series(False, index=df.index)
@@ -553,6 +598,7 @@ def excluded_filial_mask(df: pd.DataFrame) -> pd.Series:
     for needle in EXCLUDED_FILIAL_NEEDLES:
         excluded = excluded | text.str.contains(needle, na=False)
     return excluded
+
 
 def normalize_filial_scope(filial_scope: str) -> Literal["pilot", "am", "all"]:
     """Нормализовать имя контура филиалов.
@@ -570,6 +616,7 @@ def normalize_filial_scope(filial_scope: str) -> Literal["pilot", "am", "all"]:
         f"Unknown filial_scope={filial_scope!r}; ожидается pilot|am|all "
         f"(алиас main=pilot)"
     )
+
 
 def analytics_base_mask(
     df: pd.DataFrame,
@@ -617,6 +664,7 @@ def analytics_base_mask(
 
     return mask
 
+
 def resolve_model_payout_loss_column(df: pd.DataFrame) -> str | None:
     """Колонка убытковой «Выплата по модели» (не инцидентная)."""
     col = resolve_column(df, "model_payout_loss")
@@ -625,14 +673,17 @@ def resolve_model_payout_loss_column(df: pd.DataFrame) -> str | None:
     # fallback: если в кадре только инцидентный алиас
     return resolve_column(df, "model_payout")
 
+
 def intervention_mask(
     df: pd.DataFrame,
     *,
     filial_scope: FilialScope = "pilot",
 ) -> pd.Series:
-    """Контур финэффекта I (ожидаемый кейс): B ∩ РезультатПроверки=1 ∩ Выплата по модели=1.
+    """Контур финэффекта I (ожидаемый кейс).
 
-    ``ВызовМодельСутяжность`` не используем: при result=1 запись модели уже есть.
+    B ∩ РезультатПроверки=1 ∩ Выплата по модели=1.
+    ``ВызовМодельСутяжность`` не используем:
+    при result=1 запись модели уже есть.
     """
     mask = analytics_base_mask(df, filial_scope=filial_scope)
     result_col = resolve_column(df, "result_check")
@@ -644,6 +695,7 @@ def intervention_mask(
         & _to_numeric(df[result_col]).fillna(-999).eq(1)
         & _to_numeric(df[pay_col]).fillna(0).eq(1)
     )
+
 
 def default_reconcile_specs(df: pd.DataFrame) -> list[ReconcileSpec]:
     """Гипотезы сверки со скринов; отсутствуют колонки — спека пропускается."""
@@ -658,8 +710,10 @@ def default_reconcile_specs(df: pd.DataFrame) -> list[ReconcileSpec]:
         return tuple(resolved)
 
     specs: list[ReconcileSpec] = []
-    claimed = cols("claimed_od", "claimed_uts", "claimed_evac", "claimed_storage")
-    # Если нет отдельной «заявлено всего» — сверяем сумму компонент с od_claimed
+    claimed = cols(
+        "claimed_od", "claimed_uts", "claimed_evac", "claimed_storage"
+    )
+    # Нет отдельной «заявлено всего» — сверяем сумму компонент с od_claimed.
     if claimed is not None:
         right = resolve_column(df, "od_claimed")
         if right is not None:
@@ -687,7 +741,9 @@ def default_reconcile_specs(df: pd.DataFrame) -> list[ReconcileSpec]:
     payment = resolve_column(df, "payment")
     if payment is not None and to_pay is not None:
         specs.append(
-            ReconcileSpec("СуммаПлатежа ?= СуммаКВыплате", (payment,), (to_pay,))
+            ReconcileSpec(
+                "СуммаПлатежа ?= СуммаКВыплате", (payment,), (to_pay,)
+            )
         )
 
     od_c = resolve_column(df, "od_claimed")
@@ -732,11 +788,13 @@ def default_reconcile_specs(df: pd.DataFrame) -> list[ReconcileSpec]:
         )
     return specs
 
+
 def _sum_cols(df: pd.DataFrame, cols: Sequence[str]) -> pd.Series:
     total = pd.Series(0.0, index=df.index, dtype=float)
     for col in cols:
         total = total + _to_numeric(df[col]).fillna(0.0)
     return total
+
 
 def reconcile_amounts(
     df: pd.DataFrame,
@@ -749,7 +807,11 @@ def reconcile_amounts(
     i_mask = intervention_mask(df)
     rows: list[dict[str, Any]] = []
     for spec in specs:
-        missing = [c for c in (*spec.left_cols, *spec.right_cols) if c not in df.columns]
+        missing = [
+            c
+            for c in (*spec.left_cols, *spec.right_cols)
+            if c not in df.columns
+        ]
         if missing:
             continue
         work = df
@@ -788,13 +850,18 @@ def reconcile_amounts(
                 "subset": spec.subset or "all",
                 "n": int(len(work)),
                 "n_comparable": n_comp,
-                "match_pct": round(match_pct, 2) if pd.notna(match_pct) else np.nan,
+                "match_pct": round(match_pct, 2)
+                if pd.notna(match_pct)
+                else np.nan,
                 "median_abs_delta": round(med, 2) if pd.notna(med) else np.nan,
-                "mean_abs_delta": round(mean_abs, 2) if pd.notna(mean_abs) else np.nan,
+                "mean_abs_delta": round(mean_abs, 2)
+                if pd.notna(mean_abs)
+                else np.nan,
                 "n_total_frame": n_all,
             }
         )
     return pd.DataFrame(rows)
+
 
 def _crosstab_counts(df: pd.DataFrame, cols: Sequence[str]) -> pd.DataFrame:
     present = [c for c in cols if c in df.columns]
@@ -806,6 +873,7 @@ def _crosstab_counts(df: pd.DataFrame, cols: Sequence[str]) -> pd.DataFrame:
     ct = work.groupby(list(present), dropna=False).size().reset_index(name="n")
     ct["pct"] = (ct["n"] / len(df) * 100.0).round(2) if len(df) else 0.0
     return ct.sort_values("n", ascending=False).reset_index(drop=True)
+
 
 def flag_crosstabs(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """Кросстабы флагов модели / соглашения / выплаты и форм возмещения."""
@@ -823,19 +891,26 @@ def flag_crosstabs(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
         work = df[[form, model]].copy()
         work[model] = _to_numeric(work[model]).fillna(-999).astype(int)
         work[form] = work[form].fillna("__NA__").astype(str)
-        ct = work.groupby([form, model], dropna=False).size().reset_index(name="n")
-        ct["pct"] = (ct["n"] / len(df) * 100.0).round(2) if len(df) else 0.0
-        out["refund_form_x_model"] = ct.sort_values("n", ascending=False).reset_index(
-            drop=True
+        ct = (
+            work.groupby([form, model], dropna=False)
+            .size()
+            .reset_index(name="n")
         )
+        ct["pct"] = (ct["n"] / len(df) * 100.0).round(2) if len(df) else 0.0
+        out["refund_form_x_model"] = ct.sort_values(
+            "n", ascending=False
+        ).reset_index(drop=True)
     elif form is not None:
-        vc = df[form].fillna("__NA__").astype(str).value_counts(normalize=False)
+        vc = (
+            df[form].fillna("__NA__").astype(str).value_counts(normalize=False)
+        )
         out["refund_form"] = (
-            vc.rename_axis(form).reset_index(name="n").assign(
-                pct=lambda x: (x["n"] / len(df) * 100.0).round(2)
-            )
+            vc.rename_axis(form)
+            .reset_index(name="n")
+            .assign(pct=lambda x: (x["n"] / len(df) * 100.0).round(2))
         )
     return out
+
 
 def suggest_candidates(df: pd.DataFrame) -> dict[str, list[str]]:
     """Эвристики: колонки-кандидаты на paid / флаги / форму возмещения."""
@@ -863,6 +938,7 @@ def suggest_candidates(df: pd.DataFrame) -> dict[str, list[str]]:
                     result[bucket].append(str(col))
     return result
 
+
 def _df_to_md(df: pd.DataFrame, max_rows: int = 40) -> str:
     if df is None or df.empty:
         return "_пусто_"
@@ -871,6 +947,7 @@ def _df_to_md(df: pd.DataFrame, max_rows: int = 40) -> str:
         return view.to_markdown(index=False)
     except Exception:
         return view.to_string(index=False)
+
 
 def format_explore_report(
     df: pd.DataFrame,
@@ -889,7 +966,9 @@ def format_explore_report(
         else reconcile_amounts(df)
     )
     crosstabs = crosstabs if crosstabs is not None else flag_crosstabs(df)
-    candidates = candidates if candidates is not None else suggest_candidates(df)
+    candidates = (
+        candidates if candidates is not None else suggest_candidates(df)
+    )
 
     lines: list[str] = [
         f"# {title}",
@@ -924,9 +1003,11 @@ def format_explore_report(
         lines.append(f"- **{bucket}**: {shown}")
     lines.append("")
     lines.append(
-        "_В отчёте нет сырых ID инцидентов — только агрегаты для закрытого контура._"
+        "_В отчёте нет сырых ID инцидентов — "
+        "только агрегаты для закрытого контура._"
     )
     return "\n".join(lines)
+
 
 def run_explore(
     df: pd.DataFrame,
@@ -953,6 +1034,7 @@ def run_explore(
         candidates=candidates,
         report=report,
     )
+
 
 def save_explore_report(report: str, path: str | Path) -> Path:
     """Сохранить отчёт локально (только на контуре)."""

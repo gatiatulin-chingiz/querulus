@@ -1,8 +1,9 @@
-"""Контракт pipeline.drift_metrics: PSI/KL/JS без бага со средним вместо NaN-доли.
+"""Контракт PSI/KL/JS: NaN-доля не подменяется средним признака.
 
 Регрессии аудита 2026-12-01 (``outboxml.datadrift.compute_probs`` клал в
 последний бин среднее признака → PSI=1288 на AMOUNT_REPAIR без дрейфа).
 """
+
 from __future__ import annotations
 
 import sys
@@ -57,7 +58,9 @@ class NumericDriftTests(unittest.TestCase):
             pd.DataFrame({"X": base_prod * 1000}),
         )
         self.assertAlmostEqual(
-            float(out_small.iloc[0]["PSI"]), float(out_big.iloc[0]["PSI"]), places=9
+            float(out_small.iloc[0]["PSI"]),
+            float(out_big.iloc[0]["PSI"]),
+            places=9,
         )
 
     def test_nan_share_is_own_bin(self):
@@ -70,8 +73,12 @@ class NumericDriftTests(unittest.TestCase):
         self.assertGreater(float(out.iloc[0]["PSI"]), 0.5)
 
     def test_prod_out_of_range_not_dropped(self):
-        train = pd.DataFrame({"X": np.random.default_rng(8).uniform(0, 1, 4000)})
-        prod = pd.DataFrame({"X": np.random.default_rng(9).uniform(10, 11, 4000)})
+        train = pd.DataFrame(
+            {"X": np.random.default_rng(8).uniform(0, 1, 4000)}
+        )
+        prod = pd.DataFrame(
+            {"X": np.random.default_rng(9).uniform(10, 11, 4000)}
+        )
         out, _ = dm.compute_metrics(train, prod)
         psi = float(out.iloc[0]["PSI"])
         self.assertGreater(psi, 3.0)
@@ -101,6 +108,20 @@ class NumericDriftTests(unittest.TestCase):
         out, _ = dm.compute_metrics(train, prod)
         self.assertGreater(float(out.iloc[0]["PSI"]), 0.5)
 
+    def test_constant_train_detects_new_values(self):
+        train = pd.DataFrame({"X": [5.0] * 100})
+        for value in (4.0, 6.0):
+            with self.subTest(value=value):
+                prod = pd.DataFrame({"X": [value] * 100})
+                out, _ = dm.compute_metrics(train, prod)
+                self.assertGreater(float(out.iloc[0]["PSI"]), 0.5)
+                self.assertLessEqual(float(out.iloc[0]["JS"]), LN2)
+
+    def test_single_constant_observation_is_stable(self):
+        frame = pd.DataFrame({"X": [0.0]})
+        out, _ = dm.compute_metrics(frame, frame)
+        self.assertAlmostEqual(float(out.iloc[0]["PSI"]), 0.0)
+
 
 class CategoricalDriftTests(unittest.TestCase):
     def test_label_shift(self):
@@ -126,7 +147,9 @@ class CategoricalDriftTests(unittest.TestCase):
         self.assertGreater(float(out.iloc[0]["PSI"]), 0.5)
 
     def test_interval_strings_do_not_crash(self):
-        train = pd.DataFrame({"AGE": ["(0.0, 45.0]"] * 50 + ["(45.0, 60.0]"] * 50})
+        train = pd.DataFrame(
+            {"AGE": ["(0.0, 45.0]"] * 50 + ["(45.0, 60.0]"] * 50}
+        )
         prod = pd.DataFrame({"AGE": ["(0.0, 45.0]"] * 100})
         out, types = dm.compute_metrics(train, prod)
         self.assertEqual(types["AGE"], "CATEGORICAL")
@@ -154,7 +177,9 @@ class DivergencePropertiesTests(unittest.TestCase):
 
 class MetricsFrameTests(unittest.TestCase):
     def test_column_order_and_missing_columns(self):
-        train = pd.DataFrame({"A": [1.0] * 10, "B": [2.0] * 10, "C": [3.0] * 10})
+        train = pd.DataFrame(
+            {"A": [1.0] * 10, "B": [2.0] * 10, "C": [3.0] * 10}
+        )
         prod = pd.DataFrame({"B": [2.0] * 10, "A": [1.0] * 10})
         out, _ = dm.compute_metrics(train, prod)
         self.assertEqual(list(out["col"]), ["A", "B"])
@@ -170,7 +195,9 @@ class MetricsFrameTests(unittest.TestCase):
 
 class DecodedStatsTests(unittest.TestCase):
     def test_categorical_stats(self):
-        out = pd.DataFrame({"col": ["F"], "PSI": [0.5], "KL": [0.2], "JS": [0.1]})
+        out = pd.DataFrame(
+            {"col": ["F"], "PSI": [0.5], "KL": [0.2], "JS": [0.1]}
+        )
         base = pd.DataFrame({"F": ["A", "A", "B", None]})
         control = pd.DataFrame({"F": ["B", "C", None, None]})
         stats = dm.decoded_stats(
@@ -187,7 +214,9 @@ class DecodedStatsTests(unittest.TestCase):
         self.assertIn("C", row["dif_test"])
 
     def test_numeric_stats_and_truncation(self):
-        out = pd.DataFrame({"col": ["X"], "PSI": [0.1], "KL": [0.0], "JS": [0.0]})
+        out = pd.DataFrame(
+            {"col": ["X"], "PSI": [0.1], "KL": [0.0], "JS": [0.0]}
+        )
         base = pd.DataFrame({"X": [1.0, 2.0, np.nan]})
         control = pd.DataFrame({"X": [1.0, 3.0, 4.0]})
         stats = dm.decoded_stats(
@@ -200,7 +229,9 @@ class DecodedStatsTests(unittest.TestCase):
         self.assertLessEqual(len(row["dif_train"]), 8)
 
     def test_missing_column_keeps_row(self):
-        out = pd.DataFrame({"col": ["GONE"], "PSI": [np.nan], "KL": [np.nan], "JS": [np.nan]})
+        out = pd.DataFrame(
+            {"col": ["GONE"], "PSI": [np.nan], "KL": [np.nan], "JS": [np.nan]}
+        )
         stats = dm.decoded_stats(
             out, pd.DataFrame({"X": [1.0]}), pd.DataFrame({"X": [1.0]})
         )
@@ -208,7 +239,9 @@ class DecodedStatsTests(unittest.TestCase):
         self.assertTrue(pd.isna(stats.iloc[0]["TYPE"]))
 
     def test_empty_series_mode_is_none(self):
-        out = pd.DataFrame({"col": ["X"], "PSI": [0.0], "KL": [0.0], "JS": [0.0]})
+        out = pd.DataFrame(
+            {"col": ["X"], "PSI": [0.0], "KL": [0.0], "JS": [0.0]}
+        )
         stats = dm.decoded_stats(
             out, pd.DataFrame({"X": []}), pd.DataFrame({"X": []})
         )

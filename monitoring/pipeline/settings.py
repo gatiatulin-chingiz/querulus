@@ -2,6 +2,7 @@
 
 Не путать с ``config.py`` — там только константы (модели, окна, таблицы).
 """
+
 from __future__ import annotations
 
 import os
@@ -36,7 +37,6 @@ class Settings:
     grafana_sqlalchemy_url: str
 
     oisuu_host: str
-    oisuu_port: int
     oisuu_database: str
     oisuu_user: str
     oisuu_password: str
@@ -66,7 +66,7 @@ class Settings:
 
 
 def _load_dotenv(path: Path = _DOTENV_PATH) -> None:
-    """Подтянуть pipeline/.env, не перекрывая уже заданные переменные (Airflow)."""
+    """Подтянуть .env, не перекрывая переменные Airflow."""
     if not path.is_file():
         return
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -78,28 +78,21 @@ def _load_dotenv(path: Path = _DOTENV_PATH) -> None:
         if not key or key in os.environ:
             continue
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        if (
+            len(value) >= 2
+            and value[0] == value[-1]
+            and value[0] in {'"', "'"}
+        ):
             value = value[1:-1]
         os.environ[key] = value
 
 
-def _env(*names: str) -> str:
-    for name in names:
-        value = os.environ.get(name, "").strip()
-        if value:
-            return value
-    return ""
+def _env(name: str) -> str:
+    return os.environ.get(name, "").strip()
 
 
-def _env_int(*names: str, default: int | None = None) -> int:
-    raw = _env(*names)
-    if raw:
-        return int(raw)
-    if default is not None:
-        return default
-    raise ValueError(
-        f"Missing int env: set one of {', '.join(names)} (Airflow or pipeline/.env)"
-    )
+def _env_int(name: str, *, default: int) -> int:
+    return int(_env(name) or default)
 
 
 def _resolve_db_url() -> str:
@@ -121,7 +114,8 @@ def _resolve_db_url() -> str:
     if missing:
         raise ValueError(
             "Motor connection incomplete. Set "
-            f"{', '.join(missing)} (Airflow ACTUAR2_monitoring / pipeline/.env)"
+            f"{', '.join(missing)} "
+            "(Airflow ACTUAR2_monitoring / pipeline/.env)"
         )
 
     odbc = (
@@ -138,7 +132,7 @@ def _split_csv(raw: str) -> tuple[str, ...]:
     return tuple(s.strip() for s in raw.split(",") if s.strip())
 
 
-_DRIFT_ENGINES = {"native": "native", "mldataworker": "mldataworker"}
+_DRIFT_ENGINES = {"native", "mldataworker"}
 
 
 def _resolve_drift_engine() -> str:
@@ -147,7 +141,7 @@ def _resolve_drift_engine() -> str:
         raise ValueError(
             f"DRIFT_ENGINE={raw!r} unknown: use native | mldataworker"
         )
-    return _DRIFT_ENGINES[raw]
+    return raw
 
 
 def load_settings() -> Settings:
@@ -159,12 +153,13 @@ def load_settings() -> Settings:
     models: list[dict] = [dict(m) for m in DEFAULT_DRIFT_MODELS]
 
     receivers_raw = _env("EMAIL_RECEIVERS")
-    receivers = _split_csv(receivers_raw) if receivers_raw else DEFAULT_EMAIL_RECEIVERS
+    receivers = (
+        _split_csv(receivers_raw) if receivers_raw else DEFAULT_EMAIL_RECEIVERS
+    )
 
     return Settings(
         grafana_sqlalchemy_url=_resolve_db_url(),
         oisuu_host=_env("database_host"),
-        oisuu_port=_env_int("database_port", default=0),
         oisuu_database=_env("database_name"),
         oisuu_user=_env("database_user_name"),
         oisuu_password=_env("database_user_pass"),

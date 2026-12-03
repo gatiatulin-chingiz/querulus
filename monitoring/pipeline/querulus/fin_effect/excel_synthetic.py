@@ -1,4 +1,5 @@
 """Синтетическая Excel-витрина для smoke-тестов мониторинга."""
+
 from __future__ import annotations
 
 import numpy as np
@@ -32,11 +33,15 @@ def build_synthetic_claims_excel(
     payout = (result == 1) & (rng.random(n_rows) < 0.6)
     agreement = (result == 1) & (rng.random(n_rows) < 0.5)
     today = pd.Timestamp.today().normalize()
-    psr = np.where(rng.random(n_rows) < 0.08, rng.uniform(1_000, 30_000, n_rows), 0.0)
+    psr = np.where(
+        rng.random(n_rows) < 0.08, rng.uniform(1_000, 30_000, n_rows), 0.0
+    )
     frame = pd.DataFrame(
         {
             "Убыток": [f"SYN-{index:06d}" for index in range(n_rows)],
-            "НомерИнцидент": [f"INC-{index // 2:06d}" for index in range(n_rows)],
+            "НомерИнцидент": [
+                f"INC-{index // 2:06d}" for index in range(n_rows)
+            ],
             "Филиал": rng.choice(PILOT_FILIALS, size=n_rows),
             "ФормаВозмещения": np.where(agreement, "Соглашение", "Денежная"),
             "УбытокСтатус": "Первичный",
@@ -67,11 +72,13 @@ def build_synthetic_claims_excel(
                 1,
                 (rng.random(n_rows) < 0.35).astype(int),
             ),
-            "Дата вызова модели сутяжности": today - pd.to_timedelta(
+            "Дата вызова модели сутяжности": today
+            - pd.to_timedelta(
                 rng.integers(0, 120, n_rows),
                 unit="D",
             ),
-            "ДатаЗаявления": today - pd.to_timedelta(
+            "ДатаЗаявления": today
+            - pd.to_timedelta(
                 rng.integers(0, 120, n_rows),
                 unit="D",
             ),
@@ -79,9 +86,7 @@ def build_synthetic_claims_excel(
             "Сумма выплат по ФУ": 0.0,
             "Сумма выплаты по суду": 0.0,
             # рычаги доплаты: ЕМР+ / лимит директора (для классов соглашений)
-            "ЕМР+20": (
-                (rng.random(n_rows) < 0.12) & agreement
-            ).astype(int),
+            "ЕМР+20": ((rng.random(n_rows) < 0.12) & agreement).astype(int),
             "ПереплатаЕМР+(безКВ)": 0.0,
             "Выплата из лимитов директоров филиалов": (
                 (rng.random(n_rows) < 0.10) & agreement
