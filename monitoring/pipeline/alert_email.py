@@ -163,8 +163,9 @@ class QuerulusDriftAlertMail:
             if scoped.empty and self._scope_active():
                 body.append(
                     "<font>По заданному scope ("
-                    f"{escape(self._scope_summary())}) строк для алерта нет."
-                    "</font><br>"
+                    f"{escape(self._scope_summary())}) строк для алерта нет. "
+                    "В последнем прогоне: "
+                    f"{escape(self._data_scope_summary(drift_df))}.</font><br>"
                 )
             elif table.empty:
                 body.append(
@@ -199,8 +200,9 @@ class QuerulusDriftAlertMail:
                 )
             )
             body.append(
-                "<font>gap = control − model, п.п.; положительный gap — "
-                "модель снизила долю. ITT и net — на инцидент.</font><br>"
+                "<font>gap = model − control, п.п. (как в Grafana): "
+                "плюс — доля выросла, минус — модель снизила долю. "
+                "ITT и net — на инцидент.</font><br>"
             )
         body.extend(
             [
@@ -282,6 +284,29 @@ class QuerulusDriftAlertMail:
                 parts.append(f"{name}={','.join(values)}")
         return "; ".join(parts)
 
+    def _data_scope_summary(self, df: pd.DataFrame) -> str:
+        """Какие значения scope-колонок реально есть в последнем прогоне."""
+        parts = []
+        for name, values in (
+            ("stem", self.alert_stems),
+            ("model_name", self.alert_model_names),
+            ("track", self.alert_tracks),
+        ):
+            if not values:
+                continue
+            if name not in df.columns:
+                parts.append(f"{name}: нет колонки")
+                continue
+            found = sorted(
+                {
+                    str(value).strip()
+                    for value in df[name].dropna().unique()
+                    if str(value).strip()
+                }
+            )
+            parts.append(f"{name}=" + (",".join(found[:10]) or "∅"))
+        return "; ".join(parts)
+
     def _restrict_scope(self, df: pd.DataFrame) -> pd.DataFrame:
         """Оставить только разрешённые stem/model_name/track."""
         if df is None or df.empty or not self._scope_active():
@@ -315,7 +340,7 @@ class QuerulusDriftAlertMail:
         return work
 
     def _prepare_fin_effect_df(self, df: pd.DataFrame | None) -> pd.DataFrame:
-        """Последняя неделя, агрегат по сети, gap control−model в п.п."""
+        """Последняя неделя, агрегат по сети; gap = lift_pp (как в Grafana)."""
         if df is None or df.empty or "week_start" not in df.columns:
             return pd.DataFrame()
         work = df.copy()
@@ -328,15 +353,13 @@ class QuerulusDriftAlertMail:
         work = work.loc[work["week_start"].eq(latest)].copy()
 
         for prefix in _FIN_GAP_PREFIXES:
-            for side in ("control", "model"):
-                column = f"{prefix}_share_{side}"
-                if column in work.columns:
-                    work[column] = pd.to_numeric(work[column], errors="coerce")
-                else:
-                    work[column] = np.nan
-            work[f"{prefix}_gap_pp"] = (
-                work[f"{prefix}_share_control"] - work[f"{prefix}_share_model"]
-            ) * 100.0
+            column = f"{prefix}_share_lift_pp"
+            if column in work.columns:
+                work[f"{prefix}_gap_pp"] = pd.to_numeric(
+                    work[column], errors="coerce"
+                )
+            else:
+                work[f"{prefix}_gap_pp"] = np.nan
         for column in (
             "n_incidents",
             "n_model",
@@ -372,7 +395,7 @@ class QuerulusDriftAlertMail:
         for column in ("coverage", "itt", "net"):
             out[column] = out[column].round(2)
         for prefix in _FIN_GAP_PREFIXES:
-            out[f"{prefix}_gap_pp"] = out[f"{prefix}_gap_pp"].round(1)
+            out[f"{prefix}_gap_pp"] = out[f"{prefix}_gap_pp"].round(2)
         return out.sort_values(["stem", "slot"], kind="stable").reset_index(
             drop=True
         )

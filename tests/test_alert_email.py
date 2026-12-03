@@ -18,6 +18,7 @@ if str(MONITORING_ROOT) not in sys.path:
     sys.path.insert(0, str(MONITORING_ROOT))
 
 from pipeline import alert_email  # noqa: E402 — monitoring path bootstrap
+from pipeline import settings as pipeline_settings  # noqa: E402
 
 
 class AlertEmailTests(unittest.TestCase):
@@ -402,8 +403,7 @@ class AlertEmailTests(unittest.TestCase):
                 "coverage": [0.4, 0.4],
                 "itt": [1.234, 1.234],
                 "net": [1.25, 1.25],
-                "agreement_share_control": [0.2, 0.2],
-                "agreement_share_model": [0.15, 0.15],
+                "agreement_share_lift_pp": [0.68, 0.68],
             }
         )
         mail = self._scoped_mail(alert_stems=("allowed",))
@@ -411,10 +411,11 @@ class AlertEmailTests(unittest.TestCase):
         html = self.html_path.read_text(encoding="utf-8")
         self.assertIn("По заданному scope (stem=allowed)", html)
         self.assertIn("строк для алерта нет", html)
+        self.assertIn("В последнем прогоне: stem=other.", html)
         self.assertNotIn("feature", html)
         self.assertIn("Финэффект, последняя неделя", html)
-        self.assertIn("gap = control − model", html)
-        self.assertIn("5.0", html)
+        self.assertIn("gap = model − control", html)
+        self.assertIn("0.68", html)
         self.assertIn("2026-06-01", html)
         self.assertNotIn("Ярославский", html)
 
@@ -431,14 +432,10 @@ class AlertEmailTests(unittest.TestCase):
                 "coverage": [0.4, 0.25, 0.4375],
                 "itt": [1.234, 2.0, 1.0],
                 "net": [1.25, 2.5, 1.0],
-                "agreement_share_control": [0.2, 0.2, 0.2],
-                "agreement_share_model": [0.15, 0.15, 0.15],
-                "pretension_share_control": [0.1, 0.1, 0.1],
-                "pretension_share_model": [0.12, 0.12, 0.12],
-                "fu_share_control": [0.05, 0.05, 0.05],
-                "fu_share_model": [0.04, 0.04, 0.04],
-                "court_share_control": [0.01, 0.01, 0.01],
-                "court_share_model": [0.01, 0.01, 0.01],
+                "agreement_share_lift_pp": [9.99, 7.77, 0.684],
+                "pretension_share_lift_pp": [9.99, 5.55, -2.014],
+                "fu_share_lift_pp": [9.99, 1.11, 0.24],
+                "court_share_lift_pp": [9.99, 0.55, 0.0],
                 "ignored": ["x"] * 3,
             }
         )
@@ -449,9 +446,9 @@ class AlertEmailTests(unittest.TestCase):
             [pd.Timestamp("2026-06-01").date()],
         )
         self.assertNotIn("filial", table.columns)
-        self.assertEqual(table["agreement_gap_pp"].tolist(), [5.0])
-        self.assertEqual(table["pretension_gap_pp"].tolist(), [-2.0])
-        self.assertEqual(table["fu_gap_pp"].tolist(), [1.0])
+        self.assertEqual(table["agreement_gap_pp"].tolist(), [0.68])
+        self.assertEqual(table["pretension_gap_pp"].tolist(), [-2.01])
+        self.assertEqual(table["fu_gap_pp"].tolist(), [0.24])
         self.assertEqual(table["court_gap_pp"].tolist(), [0.0])
         self.assertEqual(table["coverage"].tolist(), [0.44])
         self.assertEqual(table["itt"].tolist(), [1.0])
@@ -508,6 +505,13 @@ class AlertEmailTests(unittest.TestCase):
         self.assertIs(actual_conn, conn)
         self.assertEqual(str(sql).count("[agrafana].[Querulus_FinEffect]"), 2)
         self.assertIn("SELECT MAX([week_start])", str(sql))
+
+    def test_single_string_scope_default_becomes_tuple(self):
+        self.assertEqual(
+            pipeline_settings._as_tuple("model_output"), ("model_output",)
+        )
+        self.assertEqual(pipeline_settings._as_tuple(("a", "b")), ("a", "b"))
+        self.assertEqual(pipeline_settings._as_tuple(()), ())
 
     def test_config_keeps_credential_validation_and_smtp_defaults(self):
         settings = mock.Mock(

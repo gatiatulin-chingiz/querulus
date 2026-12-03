@@ -139,6 +139,13 @@ def _split_csv(raw: str) -> tuple[str, ...]:
     return tuple(s.strip() for s in raw.split(",") if s.strip())
 
 
+def _as_tuple(value: object) -> tuple[str, ...]:
+    """Строка → одноэлементный кортеж: ``("x")`` — это строка, не кортеж."""
+    if isinstance(value, str):
+        return (value.strip(),) if value.strip() else ()
+    return tuple(value)
+
+
 _DRIFT_ENGINES = {"native", "mldataworker"}
 
 
@@ -161,7 +168,9 @@ def load_settings() -> Settings:
 
     receivers_raw = _env("EMAIL_RECEIVERS")
     receivers = (
-        _split_csv(receivers_raw) if receivers_raw else DEFAULT_EMAIL_RECEIVERS
+        _split_csv(receivers_raw)
+        if receivers_raw
+        else _as_tuple(DEFAULT_EMAIL_RECEIVERS)
     )
 
     return Settings(
@@ -185,10 +194,12 @@ def load_settings() -> Settings:
         fin_effect_monitoring_path=_env("FIN_EFFECT_MONITORING_PATH"),
         fin_effect_retro_path=_env("FIN_EFFECT_RETRO_PATH"),
         email_receivers=receivers,
-        alert_stems=_split_csv(_env("ALERT_STEMS")) or DEFAULT_ALERT_STEMS,
+        alert_stems=_split_csv(_env("ALERT_STEMS"))
+        or _as_tuple(DEFAULT_ALERT_STEMS),
         alert_model_names=_split_csv(_env("ALERT_MODEL_NAMES"))
-        or DEFAULT_ALERT_MODEL_NAMES,
-        alert_tracks=_split_csv(_env("ALERT_TRACKS")) or DEFAULT_ALERT_TRACKS,
+        or _as_tuple(DEFAULT_ALERT_MODEL_NAMES),
+        alert_tracks=_split_csv(_env("ALERT_TRACKS"))
+        or _as_tuple(DEFAULT_ALERT_TRACKS),
         psi_threshold=float(
             _env("PSI_THRESHOLD") or str(DEFAULT_PSI_THRESHOLD)
         ),
