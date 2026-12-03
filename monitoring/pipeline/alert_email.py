@@ -77,7 +77,6 @@ _FIN_TABLE_COLS = [
     "stem",
     "slot",
     "model_label",
-    "filial",
     "n_incidents",
     "n_model",
     "coverage",
@@ -163,7 +162,9 @@ class QuerulusDriftAlertMail:
             table = self._prepare_drift_df(scoped, psi_threshold=psi_threshold)
             if scoped.empty and self._scope_active():
                 body.append(
-                    "<font>По заданному scope строк для алерта нет.</font><br>"
+                    "<font>По заданному scope ("
+                    f"{escape(self._scope_summary())}) строк для алерта нет."
+                    "</font><br>"
                 )
             elif table.empty:
                 body.append(
@@ -270,6 +271,17 @@ class QuerulusDriftAlertMail:
             self.alert_stems or self.alert_model_names or self.alert_tracks
         )
 
+    def _scope_summary(self) -> str:
+        parts = []
+        for name, values in (
+            ("stem", self.alert_stems),
+            ("model_name", self.alert_model_names),
+            ("track", self.alert_tracks),
+        ):
+            if values:
+                parts.append(f"{name}={','.join(values)}")
+        return "; ".join(parts)
+
     def _restrict_scope(self, df: pd.DataFrame) -> pd.DataFrame:
         """Оставить только разрешённые stem/model_name/track."""
         if df is None or df.empty or not self._scope_active():
@@ -303,7 +315,7 @@ class QuerulusDriftAlertMail:
         return work
 
     def _prepare_fin_effect_df(self, df: pd.DataFrame | None) -> pd.DataFrame:
-        """Последняя неделя финэффекта + gap control−model в п.п."""
+        """Последняя неделя, агрегат по сети, gap control−model в п.п."""
         if df is None or df.empty or "week_start" not in df.columns:
             return pd.DataFrame()
         work = df.copy()
@@ -343,7 +355,16 @@ class QuerulusDriftAlertMail:
                 )
             else:
                 work[column] = ""
-        work["filial"] = work["filial"].replace("", "(пусто)")
+
+        before = len(work)
+        work = work.loc[work["filial"].eq(_FILIAL_ALL)].copy()
+        logger.info(
+            "fin_effect alert || filial=%s || rows %s → %s || shape=%s",
+            _FILIAL_ALL,
+            before,
+            len(work),
+            work.shape,
+        )
 
         keep = [c for c in _FIN_TABLE_COLS if c in work.columns]
         out = work[keep].copy()
@@ -352,11 +373,9 @@ class QuerulusDriftAlertMail:
             out[column] = out[column].round(2)
         for prefix in _FIN_GAP_PREFIXES:
             out[f"{prefix}_gap_pp"] = out[f"{prefix}_gap_pp"].round(1)
-        out["_net_first"] = out["filial"].ne(_FILIAL_ALL)
-        out = out.sort_values(
-            ["_net_first", "stem", "slot", "filial"], kind="stable"
+        return out.sort_values(["stem", "slot"], kind="stable").reset_index(
+            drop=True
         )
-        return out.drop(columns="_net_first").reset_index(drop=True)
 
 
 def _load_email_config(settings: Settings) -> _EmailEnvConfig:

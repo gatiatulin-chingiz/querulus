@@ -392,31 +392,33 @@ class AlertEmailTests(unittest.TestCase):
         )
         fin = pd.DataFrame(
             {
-                "week_start": ["2026-06-01"],
-                "stem": ["s"],
-                "slot": ["main"],
-                "model_label": ["M"],
-                "filial": ["(все)"],
-                "n_incidents": [100],
-                "n_model": [40],
-                "coverage": [0.4],
-                "itt": [1.234],
-                "net": [1.25],
-                "agreement_share_control": [0.2],
-                "agreement_share_model": [0.15],
+                "week_start": ["2026-06-01", "2026-06-01"],
+                "stem": ["s", "s"],
+                "slot": ["main", "main"],
+                "model_label": ["M", "M"],
+                "filial": ["(все)", "Ярославский"],
+                "n_incidents": [100, 10],
+                "n_model": [40, 4],
+                "coverage": [0.4, 0.4],
+                "itt": [1.234, 1.234],
+                "net": [1.25, 1.25],
+                "agreement_share_control": [0.2, 0.2],
+                "agreement_share_model": [0.15, 0.15],
             }
         )
         mail = self._scoped_mail(alert_stems=("allowed",))
         mail.send_report(drift, fin_df=fin, psi_threshold=0.2, dry_run=True)
         html = self.html_path.read_text(encoding="utf-8")
-        self.assertIn("По заданному scope строк для алерта нет", html)
+        self.assertIn("По заданному scope (stem=allowed)", html)
+        self.assertIn("строк для алерта нет", html)
         self.assertNotIn("feature", html)
         self.assertIn("Финэффект, последняя неделя", html)
         self.assertIn("gap = control − model", html)
         self.assertIn("5.0", html)
         self.assertIn("2026-06-01", html)
+        self.assertNotIn("Ярославский", html)
 
-    def test_prepare_fin_effect_keeps_latest_week_and_gap_sign(self):
+    def test_prepare_fin_effect_keeps_latest_week_aggregate_and_gap_sign(self):
         fin = pd.DataFrame(
             {
                 "week_start": ["2026-05-25", "2026-06-01", "2026-06-01"],
@@ -444,15 +446,16 @@ class AlertEmailTests(unittest.TestCase):
         table = self.mail._prepare_fin_effect_df(fin)
         self.assertEqual(
             table["week_start"].tolist(),
-            [pd.Timestamp("2026-06-01").date()] * 2,
+            [pd.Timestamp("2026-06-01").date()],
         )
-        self.assertEqual(table["filial"].tolist(), ["(все)", "Ярославский"])
-        self.assertEqual(table["agreement_gap_pp"].tolist(), [5.0, 5.0])
-        self.assertEqual(table["pretension_gap_pp"].tolist(), [-2.0, -2.0])
-        self.assertEqual(table["fu_gap_pp"].tolist(), [1.0, 1.0])
-        self.assertEqual(table["court_gap_pp"].tolist(), [0.0, 0.0])
-        self.assertEqual(table["coverage"].tolist(), [0.44, 0.25])
-        self.assertEqual(table["itt"].tolist(), [1.0, 2.0])
+        self.assertNotIn("filial", table.columns)
+        self.assertEqual(table["agreement_gap_pp"].tolist(), [5.0])
+        self.assertEqual(table["pretension_gap_pp"].tolist(), [-2.0])
+        self.assertEqual(table["fu_gap_pp"].tolist(), [1.0])
+        self.assertEqual(table["court_gap_pp"].tolist(), [0.0])
+        self.assertEqual(table["coverage"].tolist(), [0.44])
+        self.assertEqual(table["itt"].tolist(), [1.0])
+        self.assertEqual(table["n_incidents"].tolist(), [80])
         self.assertEqual(table.columns.tolist(), alert_email._FIN_TABLE_COLS)
         pd.testing.assert_frame_equal(fin, original)
 
@@ -461,20 +464,19 @@ class AlertEmailTests(unittest.TestCase):
             None,
             pd.DataFrame(),
             pd.DataFrame({"week_start": ["2026-06-01"]}),
+            pd.DataFrame(
+                {"week_start": ["2026-06-01"], "filial": ["Ярославский"]}
+            ),
+            pd.DataFrame({"week_start": ["invalid"]}),
         ):
             with self.subTest(fin=fin):
-                table = self.mail._prepare_fin_effect_df(fin)
-                if fin is None or fin.empty:
-                    self.assertTrue(table.empty)
-                else:
-                    # только week_start: gap и метрики пустые, но строка есть
-                    self.assertEqual(len(table), 1)
-                    self.assertTrue(table["agreement_gap_pp"].isna().all())
-                    self.assertEqual(table["filial"].tolist(), ["(пусто)"])
+                self.assertTrue(self.mail._prepare_fin_effect_df(fin).empty)
         table = self.mail._prepare_fin_effect_df(
-            pd.DataFrame({"week_start": ["invalid"]})
+            pd.DataFrame({"week_start": ["2026-06-01"], "filial": ["(все)"]})
         )
-        self.assertTrue(table.empty)
+        self.assertEqual(len(table), 1)
+        self.assertTrue(table["agreement_gap_pp"].isna().all())
+        self.assertNotIn("filial", table.columns)
 
     def test_fetch_latest_fin_uses_supplied_settings_and_mocked_sql(self):
         settings = mock.Mock(
