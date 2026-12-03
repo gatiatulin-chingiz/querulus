@@ -133,12 +133,34 @@ class QuerulusDriftAlertMail:
                 "<font>Еженедельный отчёт по мониторингу модели сутяжничества"
                 "</font><br><br>"
             ),
-            (
-                "<font>Произведён расчёт датадрифта "
-                "(полный train, фичи cf∪rg) "
-                "по отношению к train-датасету.</font><br>"
-            ),
         ]
+        fin_table = self._prepare_fin_effect_df(fin_df)
+        body.append("<font><b>Финэффект, последняя неделя:</b></font><br>")
+        if fin_table.empty:
+            body.append(
+                "<font>Финэффект отсутствует: таблица пуста или шаг "
+                "не выполнялся.</font><br>"
+            )
+        else:
+            body.append(
+                build_table(
+                    fin_table,
+                    color="blue_dark",
+                    text_align="right",
+                    font_family="sans-serif",
+                    width="180px",
+                )
+            )
+            body.append(
+                "<font>gap = model − control, п.п. (как в Grafana): "
+                "плюс — доля выросла, минус — модель снизила долю. "
+                "ITT и net — на инцидент.</font><br>"
+            )
+        body.append(
+            "<br><font>Произведён расчёт датадрифта "
+            "(полный train, фичи cf∪rg) "
+            "по отношению к train-датасету.</font><br>"
+        )
         run_date = ""
         if (
             drift_df is not None
@@ -182,28 +204,6 @@ class QuerulusDriftAlertMail:
                         width="180px",
                     )
                 )
-        fin_table = self._prepare_fin_effect_df(fin_df)
-        body.append("<br><font><b>Финэффект, последняя неделя:</b></font><br>")
-        if fin_table.empty:
-            body.append(
-                "<font>Финэффект отсутствует: таблица пуста или шаг "
-                "не выполнялся.</font><br>"
-            )
-        else:
-            body.append(
-                build_table(
-                    fin_table,
-                    color="blue_dark",
-                    text_align="right",
-                    font_family="sans-serif",
-                    width="180px",
-                )
-            )
-            body.append(
-                "<font>gap = model − control, п.п. (как в Grafana): "
-                "плюс — доля выросла, минус — модель снизила долю. "
-                "ITT и net — на инцидент.</font><br>"
-            )
         body.extend(
             [
                 (

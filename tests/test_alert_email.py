@@ -414,7 +414,10 @@ class AlertEmailTests(unittest.TestCase):
         self.assertIn("В последнем прогоне: stem=other.", html)
         self.assertNotIn("feature", html)
         self.assertIn("Финэффект, последняя неделя", html)
-        self.assertIn("gap = model − control", html)
+        self.assertLess(
+            html.index("gap = model − control"),
+            html.index("Произведён расчёт датадрифта"),
+        )
         self.assertIn("0.68", html)
         self.assertIn("2026-06-01", html)
         self.assertNotIn("Ярославский", html)
