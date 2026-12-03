@@ -1,6 +1,8 @@
 """Дневная история дрифта: скользящие окна логов по ``time_stamp``."""
+
 from __future__ import annotations
 
+import json
 import sys
 import types
 import unittest
@@ -18,7 +20,12 @@ if "pyodbc" not in sys.modules:
     sys.modules["pyodbc"] = types.ModuleType("pyodbc")
 
 import pipeline.datadrift as datadrift  # noqa: E402
-from pipeline.datadrift import _key_date, _log_dates, _window_slices  # noqa: E402
+from pipeline.datadrift import (  # noqa: E402
+    _key_date,
+    _log_dates,
+    _model_launch_dates,
+    _window_slices,
+)
 
 
 def _raw(rows: list[tuple[int, object]]) -> pd.DataFrame:
@@ -78,7 +85,10 @@ class ExistingKeysTests(unittest.TestCase):
             )
         self.assertEqual(
             keys,
-            {("2026-04-09", "m_clf", "input"), ("2026-04-10", "m_rg", "input")},
+            {
+                ("2026-04-09", "m_clf", "input"),
+                ("2026-04-10", "m_rg", "input"),
+            },
         )
 
 
@@ -189,6 +199,118 @@ class WindowSlicesTests(unittest.TestCase):
             ),
             [],
         )
+
+    def test_min_date_drops_earlier_history(self):
+        slices = _window_slices(
+            self.raw,
+            self.dates,
+            existing=set(),
+            track="input",
+            model_names=("m",),
+            today=self.today,
+            min_date=date(2026, 4, 10),
+        )
+        self.assertEqual(
+            [d for d, _ in slices],
+            [date(2026, 4, 10), date(2026, 4, 11)],
+        )
+        # окно первой точки не захватывает 04-09
+        self.assertEqual([len(df) for _, df in slices], [2, 3])
+
+    def test_min_date_after_last_day_gives_empty(self):
+        self.assertEqual(
+            _window_slices(
+                self.raw,
+                self.dates,
+                existing=set(),
+                track="input",
+                model_names=("m",),
+                today=self.today,
+                min_date=date(2026, 5, 1),
+            ),
+            [],
+        )
+
+
+class ModelLaunchDatesTests(unittest.TestCase):
+    def _route_logs(self, raw: pd.DataFrame) -> list:
+        return [
+            (
+                {"kind": "model", "track": "model_output"},
+                raw,
+                _log_dates(raw),
+            )
+        ]
+
+    def test_first_day_per_slot_ignores_other_models(self):
+        raw = pd.DataFrame(
+            {
+                "process_id": [1, 2, 3],
+                "time_stamp": [
+                    "2026-04-09 10:00",
+                    "2026-04-10 10:00",
+                    "2026-04-11 10:00",
+                ],
+                "json_file": [
+                    json.dumps(
+                        {
+                            "main_response": {
+                                "usage_model": "m_old",
+                                "df": {"output": [{"x": 1}]},
+                            }
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "main_response": {
+                                "usage_model": "m1",
+                                "df": {"output": [{"x": 1}]},
+                            }
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "second_response": {
+                                "df": {"output_outboxml": [{"y": 2}]}
+                            }
+                        }
+                    ),
+                ],
+            }
+        )
+        launch = _model_launch_dates(
+            self._route_logs(raw),
+            [
+                {"slot": "main", "stem": "m1"},
+                {"slot": "second", "stem": "m2"},
+            ],
+        )
+        self.assertEqual(
+            launch,
+            {"m1": date(2026, 4, 10), "m2": date(2026, 4, 11)},
+        )
+
+    def test_model_missing_from_logs_has_no_key(self):
+        raw = pd.DataFrame(
+            {
+                "process_id": [1],
+                "time_stamp": ["2026-04-09 10:00"],
+                "json_file": [
+                    json.dumps(
+                        {
+                            "main_response": {
+                                "usage_model": "m_old",
+                                "df": {"output": [{"x": 1}]},
+                            }
+                        }
+                    )
+                ],
+            }
+        )
+        launch = _model_launch_dates(
+            self._route_logs(raw), [{"slot": "main", "stem": "m1"}]
+        )
+        self.assertEqual(launch, {})
 
 
 if __name__ == "__main__":

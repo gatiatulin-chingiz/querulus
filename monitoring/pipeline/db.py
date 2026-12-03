@@ -391,3 +391,31 @@ def expand_querulus_model_output(
     expanded = pd.json_normalize([o for o in outputs if o is not None])
     expanded = expanded.applymap(_coerce_singleton_list_number)
     return pd.concat([base, expanded], axis=1)
+
+
+def model_output_dates(
+    df: pd.DataFrame,
+    *,
+    slot: str,
+    stem: str = "",
+    json_col: str | None = None,
+) -> pd.Series:
+    """Даты логов, где в ответе модели есть output для slot/stem.
+
+    До первого такого дня модель в проде не работала — по нему
+    датадрифт не считается. Использует те же правила, что и
+    ``extract_model_output_row`` (main: ``usage_model``, second: блок
+    ответа).
+    """
+    if df.empty or "time_stamp" not in df.columns:
+        return pd.Series(dtype="object")
+    col = _resolve_json_col(df, json_col)
+    parsed = df[col].map(_parse_model_json_cell)
+    has_output = [
+        extract_model_output_row(p, slot=slot, stem=stem) is not None
+        for p in parsed
+    ]
+    dates = pd.to_datetime(
+        df.loc[has_output, "time_stamp"], errors="coerce"
+    ).dt.date
+    return dates.dropna()

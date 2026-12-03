@@ -9,8 +9,10 @@ bins or mldataworker report(X_train, X_test), with review(DataContext) for
 new wheels. Engine values are not comparable; clear history when switching.
 Decoded labels supply dif/mode; categorical comparisons strip/casefold.
 
-History uses 14-day windows D-13 … D, dated on the final day. Skip today
-(incomplete) and days present for all models; guard date/model_name/track.
+History uses 14-day windows D-13 … D, dated on the final day, starting
+from the first day the model appears in model_output logs (before that
+it was not in prod). Skip today (incomplete) and days present for all
+models; guard date/model_name/track.
 Features come from pickle model_config or config.features; shared clf/rg
 names gain __rg. Missing train/prod features emit ALERTs.
 
@@ -45,6 +47,7 @@ from pipeline.db import (  # noqa: E402
     connect_oracle,
     expand_querulus_model_output,
     expand_querulus_request_features,
+    model_output_dates,
     query_spr_uu_json_log,
 )
 from pipeline.drift_metrics import decoded_stats  # noqa: E402
@@ -1277,6 +1280,7 @@ def _window_slices(
     model_names: Iterable[str],
     today: date,
     window_days: int = _DRIFT_WINDOW_DAYS,
+    min_date: date | None = None,
 ) -> list[tuple[date, pd.DataFrame]]:
     """Скользящее окно ``window_days`` дней: точка дрифта на последний день.
 
@@ -1284,12 +1288,16 @@ def _window_slices(
     начале истории окно усечено до первого дня логов. Кандидаты — дни, в
     которые есть логи. Пропускаем сегодня (день неполный — иначе guard
     зафиксирует его недосчитанным) и дни, где уже есть строки всех
-    моделей: guard их всё равно не перезапишет.
+    моделей: guard их всё равно не перезапишет. ``min_date`` — первый
+    день работы модели: более ранние логи не входят ни в точки, ни в
+    окна.
     """
     if dates.empty:
         return []
     names = [str(m) for m in model_names if m]
     dated = dates.dropna()
+    if min_date is not None:
+        dated = dated.loc[dated >= min_date]
     if dated.empty:
         return []
     span = timedelta(days=max(int(window_days), 1) - 1)
@@ -1304,6 +1312,40 @@ def _window_slices(
         mask = (dated >= run_date - span) & (dated <= run_date)
         slices.append((run_date, raw.loc[dated.index[mask]]))
     return slices
+
+
+def _model_launch_dates(
+    route_logs: list[tuple[dict[str, Any], pd.DataFrame, pd.Series]],
+    states: list[dict[str, Any]],
+) -> dict[str, date]:
+    """Первый день работы модели — её появление в логах model_output.
+
+    До этой даты модель в проде не работала, поэтому дрифт по обоим
+    трекам (input и model_output) срезается. Если модели в логах нет,
+    ключа нет: история не режется, main предупреждает.
+    """
+    launch: dict[str, date] = {}
+    for route, raw, _ in route_logs:
+        kind = str(route.get("kind") or "model").strip().lower()
+        if kind != "model":
+            continue
+        track = str(route.get("track") or kind)
+        for state in states:
+            stem = str(state["stem"])
+            if stem in launch:
+                continue
+            dates = model_output_dates(raw, slot=str(state["slot"]), stem=stem)
+            if dates.empty:
+                continue
+            first = min(dates)
+            launch[stem] = first
+            logger.info(
+                "datadrift launch || stem=%s || track=%s || first=%s",
+                stem,
+                track,
+                first,
+            )
+    return launch
 
 
 def _fetch_route_logs(settings: Settings, route: dict) -> pd.DataFrame:
@@ -1918,9 +1960,10 @@ def main() -> int:
     engine = get_engine(settings.grafana_sqlalchemy_url)
     existing = _existing_drift_keys(engine, settings)
     today = datetime.now().date()
+
+    route_logs: list[tuple[dict[str, Any], pd.DataFrame, pd.Series]] = []
     for route in routes:
         track = str(route.get("track") or route.get("kind") or "")
-        kind = str(route.get("kind") or "model").strip().lower()
         raw = _fetch_route_logs(settings, route)
         if raw.empty:
             logger.warning("skip route || track=%s — no Oracle logs", track)
@@ -1932,8 +1975,24 @@ def main() -> int:
                 track,
             )
             continue
+        route_logs.append((route, raw, dates))
+
+    launch_dates = _model_launch_dates(route_logs, states)
+    missing_launch = [
+        str(s["stem"]) for s in states if str(s["stem"]) not in launch_dates
+    ]
+    if missing_launch:
+        logger.warning(
+            "datadrift launch not found || stems=%s — full history counts",
+            missing_launch,
+        )
+
+    for route, raw, dates in route_logs:
+        track = str(route.get("track") or route.get("kind") or "")
+        kind = str(route.get("kind") or "model").strip().lower()
         for state in states:
             slot, stem = state["slot"], state["stem"]
+            launch = launch_dates.get(str(stem))
             window_slices = _window_slices(
                 raw,
                 dates,
@@ -1941,6 +2000,7 @@ def main() -> int:
                 track=track,
                 model_names=(state["clf_name"], state["rg_name"]),
                 today=today,
+                min_date=launch,
             )
             if not window_slices:
                 logger.info(
@@ -1951,10 +2011,11 @@ def main() -> int:
                 continue
             logger.info(
                 "datadrift history || track=%s || stem=%s || window=%sd "
-                "|| points=%s || %s → %s",
+                "|| from=%s || points=%s || %s → %s",
                 track,
                 stem,
                 _DRIFT_WINDOW_DAYS,
+                launch or "-",
                 len(window_slices),
                 window_slices[0][0],
                 window_slices[-1][0],
