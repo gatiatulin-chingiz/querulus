@@ -183,7 +183,6 @@ def main() -> int:
                 monitoring_df=monitoring.copy(),
                 retro_df=retro.copy(),
                 stem=model["stem"],
-                slot="main",
                 model_label=model["label"],
             )
         )

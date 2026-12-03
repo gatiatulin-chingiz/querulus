@@ -340,10 +340,21 @@ class QuerulusDriftAlertMail:
         return work
 
     def _prepare_fin_effect_df(self, df: pd.DataFrame | None) -> pd.DataFrame:
-        """Последняя неделя, агрегат по сети; gap = lift_pp (как в Grafana)."""
-        if df is None or df.empty or "week_start" not in df.columns:
+        """Последний сетевой срез main; gap = lift_pp (как в Grafana)."""
+        required = {"week_start", "slot", "filial"}
+        if df is None or df.empty or not required.issubset(df.columns):
             return pd.DataFrame()
-        work = df.copy()
+        work = df.loc[
+            df["slot"].eq("main") & df["filial"].eq(_FILIAL_ALL)
+        ].copy()
+        logger.info(
+            "fin_effect alert || slot=main filial=%s || "
+            "rows %s → %s || shape=%s",
+            _FILIAL_ALL,
+            len(df),
+            len(work),
+            work.shape,
+        )
         work["week_start"] = pd.to_datetime(
             work["week_start"], errors="coerce"
         )
@@ -371,23 +382,12 @@ class QuerulusDriftAlertMail:
                 work[column] if column in work.columns else np.nan,
                 errors="coerce",
             )
-        for column in ("stem", "slot", "model_label", "filial"):
-            if column in work.columns:
-                work[column] = (
-                    work[column].astype("string").fillna("").astype(str)
-                )
-            else:
-                work[column] = ""
-
-        before = len(work)
-        work = work.loc[work["filial"].eq(_FILIAL_ALL)].copy()
-        logger.info(
-            "fin_effect alert || filial=%s || rows %s → %s || shape=%s",
-            _FILIAL_ALL,
-            before,
-            len(work),
-            work.shape,
-        )
+        for column in ("stem", "model_label"):
+            work[column] = (
+                work[column].astype("string").fillna("").astype(str)
+                if column in work.columns
+                else ""
+            )
 
         keep = [c for c in _FIN_TABLE_COLS if c in work.columns]
         out = work[keep].copy()
@@ -471,16 +471,18 @@ def _fetch_latest_drift(settings: Settings) -> pd.DataFrame:
 
 
 def _fetch_latest_fin(settings: Settings) -> pd.DataFrame:
-    """Только строки с максимальным week_start в Querulus_FinEffect."""
+    """Сетевые строки main на последнюю доступную дату в этом слоте."""
     engine = get_engine(settings.grafana_sqlalchemy_url)
     sql = text(
         f"""
-        SELECT *
-        FROM [{settings.schema}].[{settings.table_fin_effect}]
-        WHERE [week_start] = (
-            SELECT MAX([week_start])
+        WITH main_network AS (
+            SELECT *
             FROM [{settings.schema}].[{settings.table_fin_effect}]
+            WHERE [slot] = N'main' AND [filial] = N'{_FILIAL_ALL}'
         )
+        SELECT *
+        FROM main_network
+        WHERE [week_start] = (SELECT MAX([week_start]) FROM main_network)
         """
     )
     with engine.connect() as conn:

@@ -141,12 +141,11 @@ _ANNUAL_COLS = (
 
 @dataclass(frozen=True)
 class FinEffectJob:
-    """Один прогон fin_effect (обычно один stem / pickle в слоте main)."""
+    """Один прогон fin_effect по stem в слоте main."""
 
     monitoring_df: pd.DataFrame
     retro_df: pd.DataFrame
     stem: str
-    slot: str = "main"
     model_label: str = ""
     pilot_start: str | None = None
     as_of: str | None = None
@@ -200,7 +199,6 @@ def compute_fin_effect_weekly(
     weekly = _weekly_frame(
         series.weekly,
         stem=job.stem,
-        slot=job.slot,
         model_label=label,
         formula_version=FORMULA_VERSION,
     )
@@ -212,7 +210,7 @@ def compute_fin_effect_weekly(
             coverage_filial["week_end"], errors="coerce"
         ).dt.date
         coverage_filial["stem"] = job.stem
-        coverage_filial["slot"] = job.slot
+        coverage_filial["slot"] = FIN_EFFECT_SLOT
         coverage_filial["model_label"] = label
         coverage_filial["formula_version"] = FORMULA_VERSION
         coverage_filial["coverage"] = (
@@ -226,7 +224,6 @@ def compute_fin_effect_weekly(
     path_shares = _paths_frame(
         paths_src,
         stem=job.stem,
-        slot=job.slot,
         model_label=label,
         formula_version=FORMULA_VERSION,
     )
@@ -238,7 +235,6 @@ def compute_fin_effect_weekly(
     instruments_attention = _instruments_attn_frame(
         attn_src,
         stem=job.stem,
-        slot=job.slot,
         model_label=label,
         formula_version=FORMULA_VERSION,
     )
@@ -340,7 +336,7 @@ def _finalize_wide(df: pd.DataFrame) -> pd.DataFrame:
     if "model_label" not in work.columns:
         work["model_label"] = work["stem"].astype(str)
     if "slot" not in work.columns:
-        work["slot"] = "main"
+        work["slot"] = FIN_EFFECT_SLOT
     if "formula_version" not in work.columns:
         from querulus.fin_effect.monitoring_report import FORMULA_VERSION
 
@@ -397,7 +393,6 @@ def _weekly_frame(
     weekly: pd.DataFrame,
     *,
     stem: str,
-    slot: str,
     model_label: str,
     formula_version: str,
 ) -> pd.DataFrame:
@@ -425,7 +420,7 @@ def _weekly_frame(
                 ok[week_col], errors="coerce"
             ).dt.date,
             "stem": stem,
-            "slot": slot,
+            "slot": FIN_EFFECT_SLOT,
             "model_label": model_label,
             "n_incidents": n_rows,
             "itt": itt,
@@ -493,7 +488,6 @@ def _paths_frame(
     paths: pd.DataFrame,
     *,
     stem: str,
-    slot: str,
     model_label: str,
     formula_version: str,
 ) -> pd.DataFrame:
@@ -503,7 +497,7 @@ def _paths_frame(
     out = paths.copy()
     out["week_start"] = pd.to_datetime(out[week_col], errors="coerce").dt.date
     out["stem"] = stem
-    out["slot"] = slot
+    out["slot"] = FIN_EFFECT_SLOT
     out["model_label"] = model_label
     out["formula_version"] = formula_version
     out["filial"] = out["filial"].fillna("(пусто)").astype(str)
@@ -517,7 +511,6 @@ def _instruments_attn_frame(
     attn: pd.DataFrame,
     *,
     stem: str,
-    slot: str,
     model_label: str,
     formula_version: str,
 ) -> pd.DataFrame:
@@ -527,7 +520,7 @@ def _instruments_attn_frame(
     week_col = "week_end" if "week_end" in out.columns else "week_start"
     out["week_start"] = pd.to_datetime(out[week_col], errors="coerce").dt.date
     out["stem"] = stem
-    out["slot"] = slot
+    out["slot"] = FIN_EFFECT_SLOT
     out["model_label"] = model_label
     out["formula_version"] = formula_version
     rename = {
@@ -646,8 +639,8 @@ def _load_monitoring_vitrina(settings: Settings) -> pd.DataFrame:
 def load_fin_effect_jobs(settings: Settings) -> list[FinEffectJob]:
     """Собрать jobs: одна витрина × список stem (история смен main).
 
-    По умолчанию stem/slot из FIN_EFFECT_STEM / FIN_EFFECT_SLOT.
-    Опционально ``FIN_EFFECT_STEMS`` (csv) для истории смен.
+    Слот всегда main. По умолчанию используется FIN_EFFECT_STEM;
+    опционально ``FIN_EFFECT_STEMS`` (csv) для истории смен.
     Retro: Hive train main (как datadrift) или ``FIN_EFFECT_RETRO_PATH``.
     """
     monitoring = _load_monitoring_vitrina(settings)
@@ -670,7 +663,6 @@ def load_fin_effect_jobs(settings: Settings) -> list[FinEffectJob]:
                 monitoring_df=monitoring.copy(),
                 retro_df=retro.copy(),
                 stem=stem,
-                slot=FIN_EFFECT_SLOT,
                 model_label=label,
                 pilot_start=pilot_start,
                 as_of=as_of,

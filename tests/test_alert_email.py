@@ -456,20 +456,59 @@ class AlertEmailTests(unittest.TestCase):
         self.assertEqual(table.columns.tolist(), alert_email._FIN_TABLE_COLS)
         pd.testing.assert_frame_equal(fin, original)
 
+    def test_fin_effect_latest_network_main_is_not_averaged(self):
+        fin = pd.DataFrame(
+            [
+                ("2026-06-01", "a", "main", "(все)", 100, 0.68),
+                ("2026-06-01", "b", "main", "(все)", 250, -1.24),
+                ("2026-06-08", "a", "shadow", "(все)", 999, 9.99),
+                ("2026-06-08", "a", "main", "Ярославский", 555, 5.55),
+            ],
+            columns=[
+                "week_start",
+                "stem",
+                "slot",
+                "filial",
+                "itt",
+                "agreement_share_lift_pp",
+            ],
+        )
+        table = self.mail._prepare_fin_effect_df(fin)
+        self.assertEqual(table["stem"].tolist(), ["a", "b"])
+        self.assertEqual(table["slot"].tolist(), ["main", "main"])
+        self.assertEqual(table["itt"].tolist(), [100, 250])
+        self.assertEqual(table["agreement_gap_pp"].tolist(), [0.68, -1.24])
+
     def test_prepare_fin_effect_handles_empty_and_missing_columns(self):
         for fin in (
             None,
             pd.DataFrame(),
             pd.DataFrame({"week_start": ["2026-06-01"]}),
             pd.DataFrame(
-                {"week_start": ["2026-06-01"], "filial": ["Ярославский"]}
+                {
+                    "week_start": ["2026-06-01"],
+                    "slot": ["main"],
+                    "filial": ["Ярославский"],
+                }
             ),
-            pd.DataFrame({"week_start": ["invalid"]}),
+            pd.DataFrame(
+                {
+                    "week_start": ["invalid"],
+                    "slot": ["main"],
+                    "filial": ["(все)"],
+                }
+            ),
         ):
             with self.subTest(fin=fin):
                 self.assertTrue(self.mail._prepare_fin_effect_df(fin).empty)
         table = self.mail._prepare_fin_effect_df(
-            pd.DataFrame({"week_start": ["2026-06-01"], "filial": ["(все)"]})
+            pd.DataFrame(
+                {
+                    "week_start": ["2026-06-01"],
+                    "slot": ["main"],
+                    "filial": ["(все)"],
+                }
+            )
         )
         self.assertEqual(len(table), 1)
         self.assertTrue(table["agreement_gap_pp"].isna().all())
@@ -503,8 +542,9 @@ class AlertEmailTests(unittest.TestCase):
         read.assert_called_once()
         sql, actual_conn = read.call_args.args
         self.assertIs(actual_conn, conn)
-        self.assertEqual(str(sql).count("[agrafana].[Querulus_FinEffect]"), 2)
-        self.assertIn("SELECT MAX([week_start])", str(sql))
+        self.assertIn("FROM [agrafana].[Querulus_FinEffect]", str(sql))
+        self.assertIn("[slot] = N'main' AND [filial] = N'(все)'", str(sql))
+        self.assertIn("SELECT MAX([week_start]) FROM main_network", str(sql))
 
     def test_single_string_scope_default_becomes_tuple(self):
         self.assertEqual(

@@ -130,7 +130,6 @@ def _job(monitoring=None, retro=None, as_of="2026-04-26"):
         monitoring_df=_monitoring() if monitoring is None else monitoring,
         retro_df=_retro() if retro is None else retro,
         stem="test",
-        slot="main",
         model_label="Synthetic",
         pilot_start="2026-04-20",
         as_of=as_of,
@@ -138,6 +137,37 @@ def _job(monitoring=None, retro=None, as_of="2026-04-26"):
 
 
 class WeeklyFinEffectTests(unittest.TestCase):
+    def test_weekly_main_counts_agreement_on_any_eligible_loss(self):
+        monitoring = pd.DataFrame(
+            [
+                _row("0001", "000001", -100),
+                _row("0002", "000002", 1),
+                _row("0002", "000003", 1),
+                _row("0002", "000004", 1),
+            ]
+        )
+        monitoring["Заключено соглашение"] = 0
+        monitoring.loc[1, "ФормаВозмещения"] = "Соглашение"
+
+        prepared, _, _ = calculation._prepare_monitoring_contract(
+            monitoring, t_calc="2026-04-26"
+        )
+        model = prepared.loc[prepared["_group"].eq("model")].iloc[0]
+        self.assertEqual(model["ФормаВозмещения"], "Соглашение")
+        self.assertTrue(model["_agreement"])
+
+        result = pipeline.compute_fin_effect_weekly(
+            _job(monitoring=monitoring), min_rows=2
+        )
+        wide = pipeline.build_wide_frame(result)
+        self.assertEqual(set(wide["slot"]), {"main"})
+        network = wide.loc[wide["filial"].eq("(все)")].iloc[0]
+        self.assertEqual(network["n_control"], 1)
+        self.assertEqual(network["n_model"], 1)
+        self.assertEqual(network["agreement_share_control"], 0.0)
+        self.assertEqual(network["agreement_share_model"], 100.0)
+        self.assertEqual(network["agreement_share_lift_pp"], 100.0)
+
     def test_local_synthetic_builder_imports_and_produces_inputs(self):
         sys.path.insert(0, str(PROJECT_ROOT / "monitoring/local/synthetic"))
         self.addCleanup(sys.path.pop, 0)

@@ -324,11 +324,13 @@ def _aggregate_row_group(
     result_col: str,
     incident_col: str,
     loss_col: str,
+    refund_col: str | None,
 ) -> pd.Series:
     """Схлопывание строк: текст/категории — мода, числа — сумма, даты — min.
 
     Номера инцидента/убытка — ID: не сумма и не «взять один» наугад.
     Инцидент = ключ группы; убытки = список уникальных номеров через «; ».
+    Форма соглашения приоритетнее самой частой формы возмещения.
     """
     out: dict[str, Any] = {}
     for column in group.columns:
@@ -346,6 +348,16 @@ def _aggregate_row_group(
             continue
         if column == result_col:
             out[column] = _collapse_result_check(series)
+            continue
+        if column == refund_col:
+            agreements = series.loc[
+                series.astype("string")
+                .str.casefold()
+                .str.contains("соглашен", na=False)
+            ]
+            out[column] = _series_mode(
+                agreements if not agreements.empty else series
+            )
             continue
         if pd.api.types.is_datetime64_any_dtype(series):
             out[column] = series.min()
@@ -418,7 +430,7 @@ def collapse_monitoring_to_incident(
 
     Списанные по форме возмещения не входят в схлопывание (исключаются).
     Остальные: ResultПроверки размазывается с непустых 0/1/−100; числа — sum,
-    текст — mode.
+    текст — mode, но форма соглашения имеет приоритет.
     """
     work = df.copy()
     stats = {
@@ -451,6 +463,7 @@ def collapse_monitoring_to_incident(
             result_col=result_col,
             incident_col=incident_col,
             loss_col=loss_col,
+            refund_col=refund_col,
         )
         for incident_key, part in work.groupby(
             incident_col, dropna=False, sort=False
