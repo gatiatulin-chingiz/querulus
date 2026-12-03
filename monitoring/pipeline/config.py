@@ -91,3 +91,10 @@ DEFAULT_ERRORS_LOOKBACK_DAYS = 14
 DEFAULT_ERRORS_MODEL_KINDS: tuple[str, ...] = ("Сутяжность",)
 
 DEFAULT_EMAIL_RECEIVERS = ("Gatyatulin@vsk.ru",)
+
+# Адресный скоуп weekly-письма: пустой кортеж = без ограничения.
+# Drift-строки фильтруются по пересечению непустых списков
+# (stem И model_name И track). Пример: DEFAULT_ALERT_TRACKS = ("input",).
+DEFAULT_ALERT_STEMS: tuple[str, ...] = ()
+DEFAULT_ALERT_MODEL_NAMES: tuple[str, ...] = ()
+DEFAULT_ALERT_TRACKS: tuple[str, ...] = ()

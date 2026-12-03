@@ -218,6 +218,9 @@ class AlertEmailTests(unittest.TestCase):
             spec=alert_email.Settings,
             email_receivers=("recipient@example.invalid",),
             psi_threshold=0.2,
+            alert_stems=("main-stem",),
+            alert_model_names=(),
+            alert_tracks=("input",),
         )
 
         def load_from_dotenv():
@@ -235,18 +238,79 @@ class AlertEmailTests(unittest.TestCase):
             ) as fetch,
             mock.patch.object(
                 alert_email,
+                "_fetch_latest_fin",
+                return_value=pd.DataFrame(),
+            ) as fetch_fin,
+            mock.patch.object(
+                alert_email,
                 "_load_email_config",
                 wraps=alert_email._load_email_config,
             ) as config,
+            mock.patch.object(
+                alert_email,
+                "QuerulusDriftAlertMail",
+                wraps=alert_email.QuerulusDriftAlertMail,
+            ) as mail_cls,
         ):
             self.assertEqual(alert_email.main(), 0)
         load.assert_called_once_with()
         fetch.assert_called_once_with(settings)
+        fetch_fin.assert_called_once_with(settings)
         config.assert_called_once_with(settings)
+        scope_kwargs = {
+            key: value
+            for key, value in mail_cls.call_args.kwargs.items()
+            if key != "config"
+        }
+        self.assertEqual(
+            scope_kwargs,
+            {
+                "alert_stems": ("main-stem",),
+                "alert_model_names": (),
+                "alert_tracks": ("input",),
+            },
+        )
         self.assertIn(
             "метрики датадрифта отсутствуют",
             self.html_path.read_text(encoding="utf-8"),
         )
+        self.smtp.assert_not_called()
+        self.engine.assert_not_called()
+
+    def test_main_survives_fin_fetch_failure(self):
+        settings = mock.Mock(
+            spec=alert_email.Settings,
+            email_receivers=("recipient@example.invalid",),
+            psi_threshold=0.2,
+            alert_stems=(),
+            alert_model_names=(),
+            alert_tracks=(),
+        )
+        with (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "ALERT_DRY_RUN": "1",
+                    "ALERT_RESULTS_DIR": self.tmp.name,
+                },
+                clear=True,
+            ),
+            mock.patch.object(
+                alert_email, "load_settings", return_value=settings
+            ),
+            mock.patch.object(
+                alert_email, "_fetch_latest_drift", return_value=pd.DataFrame()
+            ),
+            mock.patch.object(
+                alert_email,
+                "_fetch_latest_fin",
+                side_effect=RuntimeError("no fin table"),
+            ),
+        ):
+            self.assertEqual(alert_email.main(), 0)
+        html = self.html_path.read_text(encoding="utf-8")
+        self.assertIn("метрики датадрифта отсутствуют", html)
+        self.assertIn("Финэффект отсутствует", html)
         self.smtp.assert_not_called()
         self.engine.assert_not_called()
 
@@ -282,6 +346,164 @@ class AlertEmailTests(unittest.TestCase):
         self.assertIs(actual_conn, conn)
         self.assertEqual(str(sql).count("[agrafana].[Querulus_DataDrift]"), 2)
         self.assertIn("SELECT MAX([date])", str(sql))
+
+    def _scoped_mail(self, **scope):
+        return alert_email.QuerulusDriftAlertMail(self.config, **scope)
+
+    def test_restrict_scope_uses_intersection_of_active_lists(self):
+        drift = pd.DataFrame(
+            {
+                "stem": ["a", "a", "b", "b"],
+                "model_name": ["m1", "m2", "m1", "m2"],
+                "track": ["input", "output", "input", "output"],
+                "PSI": [0.1, 0.2, 0.3, 0.4],
+            }
+        )
+        mail = self._scoped_mail(
+            alert_stems=("a",),
+            alert_model_names=("m2",),
+            alert_tracks=("input",),
+        )
+        self.assertTrue(mail._restrict_scope(drift).empty)
+        mail = self._scoped_mail(alert_stems=("a",), alert_tracks=("input",))
+        scoped = mail._restrict_scope(drift)
+        self.assertEqual(scoped["model_name"].tolist(), ["m1"])
+        self.assertEqual(scoped["PSI"].tolist(), [0.1])
+        self.assertEqual(len(drift), 4)
+
+    def test_restrict_scope_without_scope_or_column_drops_alerts(self):
+        drift = pd.DataFrame({"col": ["feature"], "PSI": [0.5]})
+        mail = self._scoped_mail()
+        self.assertIs(mail._restrict_scope(drift), drift)
+        mail = self._scoped_mail(alert_tracks=("input",))
+        self.assertTrue(mail._restrict_scope(drift).empty)
+        self.smtp.assert_not_called()
+
+    def test_send_report_scope_override_message_and_fin_block(self):
+        drift = pd.DataFrame(
+            {
+                "stem": ["other"],
+                "track": ["input"],
+                "col": ["feature"],
+                "PSI": [0.9],
+            }
+        )
+        fin = pd.DataFrame(
+            {
+                "week_start": ["2026-06-01"],
+                "stem": ["s"],
+                "slot": ["main"],
+                "model_label": ["M"],
+                "filial": ["(все)"],
+                "n_incidents": [100],
+                "n_model": [40],
+                "coverage": [0.4],
+                "itt": [1.234],
+                "net": [1.25],
+                "agreement_share_control": [0.2],
+                "agreement_share_model": [0.15],
+            }
+        )
+        mail = self._scoped_mail(alert_stems=("allowed",))
+        mail.send_report(drift, fin_df=fin, psi_threshold=0.2, dry_run=True)
+        html = self.html_path.read_text(encoding="utf-8")
+        self.assertIn("По заданному scope строк для алерта нет", html)
+        self.assertNotIn("feature", html)
+        self.assertIn("Финэффект, последняя неделя", html)
+        self.assertIn("gap = control − model", html)
+        self.assertIn("5.0", html)
+        self.assertIn("2026-06-01", html)
+
+    def test_prepare_fin_effect_keeps_latest_week_and_gap_sign(self):
+        fin = pd.DataFrame(
+            {
+                "week_start": ["2026-05-25", "2026-06-01", "2026-06-01"],
+                "stem": ["s"] * 3,
+                "slot": ["main"] * 3,
+                "model_label": ["M"] * 3,
+                "filial": ["(все)", "Ярославский", "(все)"],
+                "n_incidents": ["100", 20, 80],
+                "n_model": [40, 5, 35],
+                "coverage": [0.4, 0.25, 0.4375],
+                "itt": [1.234, 2.0, 1.0],
+                "net": [1.25, 2.5, 1.0],
+                "agreement_share_control": [0.2, 0.2, 0.2],
+                "agreement_share_model": [0.15, 0.15, 0.15],
+                "pretension_share_control": [0.1, 0.1, 0.1],
+                "pretension_share_model": [0.12, 0.12, 0.12],
+                "fu_share_control": [0.05, 0.05, 0.05],
+                "fu_share_model": [0.04, 0.04, 0.04],
+                "court_share_control": [0.01, 0.01, 0.01],
+                "court_share_model": [0.01, 0.01, 0.01],
+                "ignored": ["x"] * 3,
+            }
+        )
+        original = fin.copy(deep=True)
+        table = self.mail._prepare_fin_effect_df(fin)
+        self.assertEqual(
+            table["week_start"].tolist(),
+            [pd.Timestamp("2026-06-01").date()] * 2,
+        )
+        self.assertEqual(table["filial"].tolist(), ["(все)", "Ярославский"])
+        self.assertEqual(table["agreement_gap_pp"].tolist(), [5.0, 5.0])
+        self.assertEqual(table["pretension_gap_pp"].tolist(), [-2.0, -2.0])
+        self.assertEqual(table["fu_gap_pp"].tolist(), [1.0, 1.0])
+        self.assertEqual(table["court_gap_pp"].tolist(), [0.0, 0.0])
+        self.assertEqual(table["coverage"].tolist(), [0.44, 0.25])
+        self.assertEqual(table["itt"].tolist(), [1.0, 2.0])
+        self.assertEqual(table.columns.tolist(), alert_email._FIN_TABLE_COLS)
+        pd.testing.assert_frame_equal(fin, original)
+
+    def test_prepare_fin_effect_handles_empty_and_missing_columns(self):
+        for fin in (
+            None,
+            pd.DataFrame(),
+            pd.DataFrame({"week_start": ["2026-06-01"]}),
+        ):
+            with self.subTest(fin=fin):
+                table = self.mail._prepare_fin_effect_df(fin)
+                if fin is None or fin.empty:
+                    self.assertTrue(table.empty)
+                else:
+                    # только week_start: gap и метрики пустые, но строка есть
+                    self.assertEqual(len(table), 1)
+                    self.assertTrue(table["agreement_gap_pp"].isna().all())
+                    self.assertEqual(table["filial"].tolist(), ["(пусто)"])
+        table = self.mail._prepare_fin_effect_df(
+            pd.DataFrame({"week_start": ["invalid"]})
+        )
+        self.assertTrue(table.empty)
+
+    def test_fetch_latest_fin_uses_supplied_settings_and_mocked_sql(self):
+        settings = mock.Mock(
+            spec=alert_email.Settings,
+            grafana_sqlalchemy_url="mocked-db-url",
+            schema="agrafana",
+            table_fin_effect="Querulus_FinEffect",
+        )
+        fin = pd.DataFrame({"week_start": ["2026-06-01"]})
+        engine = mock.MagicMock()
+        conn = engine.connect.return_value.__enter__.return_value
+        self.engine.side_effect = None
+        self.engine.return_value = engine
+        with (
+            mock.patch.object(
+                alert_email,
+                "load_settings",
+                side_effect=AssertionError("Settings must not be reloaded"),
+            ),
+            mock.patch.object(
+                alert_email.pd, "read_sql", return_value=fin
+            ) as read,
+        ):
+            result = alert_email._fetch_latest_fin(settings)
+        self.assertIs(result, fin)
+        self.engine.assert_called_once_with("mocked-db-url")
+        read.assert_called_once()
+        sql, actual_conn = read.call_args.args
+        self.assertIs(actual_conn, conn)
+        self.assertEqual(str(sql).count("[agrafana].[Querulus_FinEffect]"), 2)
+        self.assertIn("SELECT MAX([week_start])", str(sql))
 
     def test_config_keeps_credential_validation_and_smtp_defaults(self):
         settings = mock.Mock(

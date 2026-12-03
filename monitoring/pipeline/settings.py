@@ -11,6 +11,9 @@ from pathlib import Path
 from urllib.parse import quote_plus
 
 from pipeline.config import (
+    DEFAULT_ALERT_MODEL_NAMES,
+    DEFAULT_ALERT_STEMS,
+    DEFAULT_ALERT_TRACKS,
     DEFAULT_DRIFT_ENGINE,
     DEFAULT_DRIFT_MODELS,
     DEFAULT_EMAIL_RECEIVERS,
@@ -57,6 +60,10 @@ class Settings:
     fin_effect_retro_path: str
 
     email_receivers: tuple[str, ...]
+
+    alert_stems: tuple[str, ...] = ()
+    alert_model_names: tuple[str, ...] = ()
+    alert_tracks: tuple[str, ...] = ()
 
     schema: str = SCHEMA
     table_errors: str = TABLE_ERRORS
@@ -178,6 +185,10 @@ def load_settings() -> Settings:
         fin_effect_monitoring_path=_env("FIN_EFFECT_MONITORING_PATH"),
         fin_effect_retro_path=_env("FIN_EFFECT_RETRO_PATH"),
         email_receivers=receivers,
+        alert_stems=_split_csv(_env("ALERT_STEMS")) or DEFAULT_ALERT_STEMS,
+        alert_model_names=_split_csv(_env("ALERT_MODEL_NAMES"))
+        or DEFAULT_ALERT_MODEL_NAMES,
+        alert_tracks=_split_csv(_env("ALERT_TRACKS")) or DEFAULT_ALERT_TRACKS,
         psi_threshold=float(
             _env("PSI_THRESHOLD") or str(DEFAULT_PSI_THRESHOLD)
         ),

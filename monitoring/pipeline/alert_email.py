@@ -1,7 +1,12 @@
-"""Weekly email alert from Querulus_DataDrift (MSSQL agrafana).
+"""Weekly email alert from Querulus_DataDrift and Querulus_FinEffect.
 
 Reads already-written metrics (no recalculation). Дайджест: последний
-``date`` в Motor, строки с PSI выше порога (без усреднения).
+``date`` дрифта (PSI выше порога) и последняя неделя финэффекта с gap
+control−model по соглашениям, претензиям, ФУ и судам.
+
+Скоуп дрифта — ``DEFAULT_ALERT_STEMS`` / ``DEFAULT_ALERT_MODEL_NAMES`` /
+``DEFAULT_ALERT_TRACKS`` в ``pipeline.config`` (env ``ALERT_*``); пусто —
+без ограничения.
 
 Секреты SMTP — из Airflow Connection (EMAIL_LOGIN / EMAIL_PASSWORD).
 Получатели — дефолты в ``pipeline.config`` / ``settings`` (env перекрывает).
@@ -27,6 +32,7 @@ from email.mime.text import MIMEText
 from html import escape
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from pretty_html_table import build_table
 from sqlalchemy import text
@@ -62,6 +68,23 @@ _TABLE_COLS = [
     "mean_test",
 ]
 
+# Контракт wide-таблицы fin_effect: агрегат по всей сети.
+_FILIAL_ALL = "(все)"
+_FIN_GAP_PREFIXES = ("agreement", "pretension", "fu", "court")
+_FIN_TABLE_COLS = [
+    "week_start",
+    "stem",
+    "slot",
+    "model_label",
+    "filial",
+    "n_incidents",
+    "n_model",
+    "coverage",
+    "itt",
+    "net",
+    *(f"{prefix}_gap_pp" for prefix in _FIN_GAP_PREFIXES),
+]
+
 
 @dataclass
 class _EmailEnvConfig:
@@ -77,15 +100,26 @@ class _EmailEnvConfig:
 
 
 class QuerulusDriftAlertMail:
-    """Weekly DataDrift digest for Querulus."""
+    """Weekly DataDrift + FinEffect digest for Querulus."""
 
-    def __init__(self, config: _EmailEnvConfig) -> None:
+    def __init__(
+        self,
+        config: _EmailEnvConfig,
+        *,
+        alert_stems: tuple[str, ...] = (),
+        alert_model_names: tuple[str, ...] = (),
+        alert_tracks: tuple[str, ...] = (),
+    ) -> None:
         self.config = config
+        self.alert_stems = alert_stems
+        self.alert_model_names = alert_model_names
+        self.alert_tracks = alert_tracks
 
     def send_report(
         self,
         drift_df: pd.DataFrame,
         *,
+        fin_df: pd.DataFrame | None = None,
         psi_threshold: float,
         dry_run: bool = False,
     ) -> None:
@@ -118,26 +152,53 @@ class QuerulusDriftAlertMail:
             + f", PSI > {psi_threshold}:"
         )
         body.append(f"<font>{escape(summary)}</font><br>")
-        table = self._prepare_drift_df(drift_df, psi_threshold=psi_threshold)
         if drift_df is None or drift_df.empty or "PSI" not in drift_df.columns:
             body.append(
                 "<font>В последнем прогоне метрики датадрифта отсутствуют."
                 "</font><br>"
             )
-        elif table.empty:
+        else:
+            scoped = self._restrict_scope(drift_df)
+            table = self._prepare_drift_df(scoped, psi_threshold=psi_threshold)
+            if scoped.empty and self._scope_active():
+                body.append(
+                    "<font>По заданному scope строк для алерта нет.</font><br>"
+                )
+            elif table.empty:
+                body.append(
+                    "<font>В последнем прогоне признаков с PSI выше порога "
+                    "нет.</font><br>"
+                )
+            else:
+                body.append(
+                    build_table(
+                        table,
+                        color="blue_dark",
+                        text_align="right",
+                        font_family="sans-serif",
+                        width="180px",
+                    )
+                )
+        fin_table = self._prepare_fin_effect_df(fin_df)
+        body.append("<br><font><b>Финэффект, последняя неделя:</b></font><br>")
+        if fin_table.empty:
             body.append(
-                "<font>В последнем прогоне признаков с PSI выше порога нет."
-                "</font><br>"
+                "<font>Финэффект отсутствует: таблица пуста или шаг "
+                "не выполнялся.</font><br>"
             )
         else:
             body.append(
                 build_table(
-                    table,
+                    fin_table,
                     color="blue_dark",
                     text_align="right",
                     font_family="sans-serif",
                     width="180px",
                 )
+            )
+            body.append(
+                "<font>gap = control − model, п.п.; положительный gap — "
+                "модель снизила долю. ITT и net — на инцидент.</font><br>"
             )
         body.extend(
             [
@@ -202,6 +263,99 @@ class QuerulusDriftAlertMail:
                 "mean_test": "mean_prod",
             }
         )
+
+    def _scope_active(self) -> bool:
+        return bool(
+            self.alert_stems or self.alert_model_names or self.alert_tracks
+        )
+
+    def _restrict_scope(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Оставить только разрешённые stem/model_name/track."""
+        if df is None or df.empty or not self._scope_active():
+            return df
+        work = df
+        for column, allowed in (
+            ("stem", self.alert_stems),
+            ("model_name", self.alert_model_names),
+            ("track", self.alert_tracks),
+        ):
+            if not allowed:
+                continue
+            if column not in work.columns:
+                logger.error(
+                    "alert scope || missing column=%s — alerts suppressed",
+                    column,
+                )
+                return work.iloc[:0].copy()
+            wanted = {str(value).strip() for value in allowed}
+            values = work[column].astype("string").str.strip()
+            before = len(work)
+            work = work.loc[values.isin(wanted)].copy()
+            logger.info(
+                "alert scope || %s=%s || rows %s → %s || shape=%s",
+                column,
+                sorted(wanted),
+                before,
+                len(work),
+                work.shape,
+            )
+        return work
+
+    def _prepare_fin_effect_df(self, df: pd.DataFrame | None) -> pd.DataFrame:
+        """Последняя неделя финэффекта + gap control−model в п.п."""
+        if df is None or df.empty or "week_start" not in df.columns:
+            return pd.DataFrame()
+        work = df.copy()
+        work["week_start"] = pd.to_datetime(
+            work["week_start"], errors="coerce"
+        )
+        if work["week_start"].isna().all():
+            return pd.DataFrame()
+        latest = work["week_start"].max()
+        work = work.loc[work["week_start"].eq(latest)].copy()
+
+        for prefix in _FIN_GAP_PREFIXES:
+            for side in ("control", "model"):
+                column = f"{prefix}_share_{side}"
+                if column in work.columns:
+                    work[column] = pd.to_numeric(work[column], errors="coerce")
+                else:
+                    work[column] = np.nan
+            work[f"{prefix}_gap_pp"] = (
+                work[f"{prefix}_share_control"] - work[f"{prefix}_share_model"]
+            ) * 100.0
+        for column in (
+            "n_incidents",
+            "n_model",
+            "coverage",
+            "itt",
+            "net",
+        ):
+            work[column] = pd.to_numeric(
+                work[column] if column in work.columns else np.nan,
+                errors="coerce",
+            )
+        for column in ("stem", "slot", "model_label", "filial"):
+            if column in work.columns:
+                work[column] = (
+                    work[column].astype("string").fillna("").astype(str)
+                )
+            else:
+                work[column] = ""
+        work["filial"] = work["filial"].replace("", "(пусто)")
+
+        keep = [c for c in _FIN_TABLE_COLS if c in work.columns]
+        out = work[keep].copy()
+        out["week_start"] = out["week_start"].dt.date
+        for column in ("coverage", "itt", "net"):
+            out[column] = out[column].round(2)
+        for prefix in _FIN_GAP_PREFIXES:
+            out[f"{prefix}_gap_pp"] = out[f"{prefix}_gap_pp"].round(1)
+        out["_net_first"] = out["filial"].ne(_FILIAL_ALL)
+        out = out.sort_values(
+            ["_net_first", "stem", "slot", "filial"], kind="stable"
+        )
+        return out.drop(columns="_net_first").reset_index(drop=True)
 
 
 def _load_email_config(settings: Settings) -> _EmailEnvConfig:
@@ -273,6 +427,35 @@ def _fetch_latest_drift(settings: Settings) -> pd.DataFrame:
     return df
 
 
+def _fetch_latest_fin(settings: Settings) -> pd.DataFrame:
+    """Только строки с максимальным week_start в Querulus_FinEffect."""
+    engine = get_engine(settings.grafana_sqlalchemy_url)
+    sql = text(
+        f"""
+        SELECT *
+        FROM [{settings.schema}].[{settings.table_fin_effect}]
+        WHERE [week_start] = (
+            SELECT MAX([week_start])
+            FROM [{settings.schema}].[{settings.table_fin_effect}]
+        )
+        """
+    )
+    with engine.connect() as conn:
+        df = pd.read_sql(sql, conn)
+    logger.info(
+        "fin_effect latest || rows=%s schema=%s table=%s week_start=%s",
+        len(df),
+        settings.schema,
+        settings.table_fin_effect,
+        (
+            df["week_start"].iloc[0]
+            if not df.empty and "week_start" in df.columns
+            else "-"
+        ),
+    )
+    return df
+
+
 def main() -> int:
     try:
         settings = load_settings()
@@ -282,9 +465,21 @@ def main() -> int:
             "yes",
         }
         drift = _fetch_latest_drift(settings)
-        mail = QuerulusDriftAlertMail(config=_load_email_config(settings))
+        try:
+            fin = _fetch_latest_fin(settings)
+        except Exception:
+            # Письмо по дрифту важнее: без финэффекта шлём только drift-блок
+            logger.exception("fin_effect fetch FAILED — mail goes without it")
+            fin = pd.DataFrame()
+        mail = QuerulusDriftAlertMail(
+            config=_load_email_config(settings),
+            alert_stems=settings.alert_stems,
+            alert_model_names=settings.alert_model_names,
+            alert_tracks=settings.alert_tracks,
+        )
         mail.send_report(
             drift,
+            fin_df=fin,
             psi_threshold=settings.psi_threshold,
             dry_run=dry,
         )
