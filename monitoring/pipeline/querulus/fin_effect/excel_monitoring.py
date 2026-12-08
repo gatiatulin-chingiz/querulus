@@ -86,6 +86,8 @@ LAST_APPLICATION_AMOUNT_COLUMNS = (
     "Стоимость с учетом износа",
 )
 MINIMIZATION_COLUMNS = ("ИтоговыйПроцентМинимизации",)
+# Служебная колонка: маска «Первичный» считается один раз на фрейм.
+_PRIMARY_ROW_COL = "_row_primary"
 # Классы рычагов доплаты при соглашении (взаимоисключающие).
 INSTRUMENT_MODEL = "модель"
 INSTRUMENT_MODEL_RULES = "модель + правила"
@@ -357,11 +359,12 @@ def _first_non_empty(series: pd.Series) -> Any:
     return vals.iloc[0] if not vals.empty else np.nan
 
 
-def _preferred_status(series: pd.Series) -> Any:
+def _preferred_status(
+    series: pd.Series, primary_mask: pd.Series | None
+) -> Any:
     """«УбытокСтатус — берём первичный»; иначе первая строка."""
-    primary = _primary_status_mask(series)
-    if primary.any():
-        return series[primary].iloc[0]
+    if primary_mask is not None and primary_mask.any():
+        return series[primary_mask].iloc[0]
     return series.iloc[0]
 
 
@@ -370,12 +373,52 @@ def _primary_status_mask(series: pd.Series) -> pd.Series:
     return text.str.contains("первичн", na=False)
 
 
-def _sum_primary(series: pd.Series, status_series: pd.Series | None) -> float:
+def _sum_primary(series: pd.Series, primary_mask: pd.Series | None) -> float:
     """SUM только по строкам «Первичный»; без колонки статуса — по всем."""
-    if status_series is not None:
-        series = series.loc[_primary_status_mask(status_series)]
+    if primary_mask is not None:
+        series = series.loc[primary_mask]
+    if pd.api.types.is_numeric_dtype(series):
+        return float(series.sum(min_count=1))
     num = _to_numeric(series).dropna()
     return float(num.sum()) if not num.empty else np.nan
+
+
+def _numeric_sum_columns(df: pd.DataFrame, *, excluded: set[str]) -> set[str]:
+    """Колонки, которые схлопываются суммой (тип проверяется один раз)."""
+    numeric: set[str] = set()
+    for column in df.columns:
+        if column in excluded:
+            continue
+        series = df[column]
+        if pd.api.types.is_datetime64_any_dtype(series):
+            continue
+        if pd.api.types.is_numeric_dtype(series):
+            if not pd.api.types.is_bool_dtype(series):
+                numeric.add(column)
+            continue
+        num = pd.to_numeric(series, errors="coerce")
+        if num.notna().any() and num.notna().mean() >= 0.8:
+            numeric.add(column)
+    return numeric
+
+
+def _amount_sums_by_group(
+    df: pd.DataFrame,
+    *,
+    group_ids: pd.Series,
+    columns: set[str],
+    primary_mask: pd.Series | None,
+) -> pd.DataFrame:
+    """Σ денежных колонок по группам одним groupby вместо цикла по колонкам."""
+    if not columns:
+        return pd.DataFrame()
+    frame = pd.DataFrame(
+        {column: _to_numeric(df[column]) for column in columns},
+        index=df.index,
+    )
+    if primary_mask is not None:
+        frame = frame.where(primary_mask, np.nan)
+    return frame.groupby(group_ids, sort=False).sum(min_count=1)
 
 
 def _called_mask(
@@ -427,6 +470,8 @@ def _loss_order(
     loss_col: str,
 ) -> pd.Index:
     """Порядок убытков: ДатаЗаявления asc, затем номер убытка asc."""
+    if len(group) <= 1:
+        return group.index
     if application_col is not None and application_col in group.columns:
         dates = pd.to_datetime(group[application_col], errors="coerce")
     else:
@@ -441,19 +486,11 @@ def _loss_order(
 def _first_called_loss_index(
     group: pd.DataFrame,
     *,
-    result_col: str,
-    call_col: str | None,
-    call_date_col: str | None,
+    called: pd.Series,
     application_col: str | None,
     loss_col: str,
 ) -> Any:
     """Первый по дате заявления убыток, где вызывалась модель."""
-    called = _called_mask(
-        group,
-        result_col=result_col,
-        call_col=call_col,
-        call_date_col=call_date_col,
-    )
     order = _loss_order(
         group, application_col=application_col, loss_col=loss_col
     )
@@ -491,6 +528,7 @@ def _aggregate_loss_row(
     call_date_col: str | None,
     application_col: str | None,
     amount_cols: set[str] | None = None,
+    numeric_cols: set[str] | None = None,
     status_col: str | None = None,
     recommended_col: str | None = None,
     psr_amount_cols: set[str] | None = None,
@@ -507,13 +545,13 @@ def _aggregate_loss_row(
         call_col=call_col,
         call_date_col=call_date_col,
     )
-    status_series = (
-        group[status_col]
-        if status_col is not None and status_col in group.columns
-        else None
+    primary_mask = (
+        group[_PRIMARY_ROW_COL] if _PRIMARY_ROW_COL in group.columns else None
     )
     out: dict[str, Any] = {}
     for column in group.columns:
+        if column == _PRIMARY_ROW_COL:
+            continue
         series = group[column]
         if column == loss_col:
             out[column] = loss_key
@@ -551,7 +589,7 @@ def _aggregate_loss_row(
         elif column in MAX_FLAG_COLUMNS:
             out[column] = _numeric_max(series)
         elif status_col is not None and column == status_col:
-            out[column] = _preferred_status(series)
+            out[column] = _preferred_status(series, primary_mask)
         elif column in KEEP_FIRST_COLUMNS:
             out[column] = series.iloc[0]
         elif column in MODE_COLUMNS:
@@ -562,17 +600,15 @@ def _aggregate_loss_row(
             if psr_amount_cols and column in psr_amount_cols:
                 out[column] = _to_numeric(series).sum(min_count=1)
             else:
-                out[column] = _sum_primary(series, status_series)
+                out[column] = _sum_primary(series, primary_mask)
+        elif numeric_cols and column in numeric_cols:
+            out[column] = _sum_primary(series, primary_mask)
         elif pd.api.types.is_datetime64_any_dtype(series):
             out[column] = series.iloc[0]
         elif pd.api.types.is_bool_dtype(series):
             out[column] = bool(series.fillna(False).any())
         else:
-            num = pd.to_numeric(series, errors="coerce")
-            if num.notna().any() and num.notna().mean() >= 0.8:
-                out[column] = _sum_primary(series, status_series)
-            else:
-                out[column] = series.iloc[0]
+            out[column] = series.iloc[0]
     return pd.Series(out)
 
 
@@ -604,6 +640,48 @@ def aggregate_monitoring_by_loss(
     work = work.sort_values(
         loss_col, key=lambda s: s.astype("string"), kind="stable"
     ).reset_index(drop=True)
+    if status_col is not None and status_col in work.columns:
+        work[_PRIMARY_ROW_COL] = _primary_status_mask(work[status_col])
+    excluded = {
+        loss_col,
+        incident_col,
+        result_col,
+        _PRIMARY_ROW_COL,
+        *KEEP_FIRST_COLUMNS,
+        *MODE_COLUMNS,
+        *MAX_FLAG_COLUMNS,
+        *LAST_APPLICATION_AMOUNT_COLUMNS,
+        *MINIMIZATION_COLUMNS,
+        *_INCIDENT_LEVEL_AMOUNT_COLS,
+        *(amount_cols or set()),
+        *(psr_amount_cols or set()),
+    }
+    excluded.update(
+        col
+        for col in (
+            call_col,
+            call_date_col,
+            application_col,
+            status_col,
+            recommended_col,
+        )
+        if col is not None
+    )
+    numeric_cols = _numeric_sum_columns(work, excluded=excluded)
+    psr_cols = set(psr_amount_cols or ())
+    sum_cols = (
+        (numeric_cols | set(amount_cols or ()))
+        - psr_cols
+        - set(_INCIDENT_LEVEL_AMOUNT_COLS)
+    )
+    group_ids = work.groupby(loss_col, sort=False, dropna=False).ngroup()
+    mask = work[_PRIMARY_ROW_COL] if _PRIMARY_ROW_COL in work.columns else None
+    sums = _amount_sums_by_group(
+        work, group_ids=group_ids, columns=sum_cols, primary_mask=mask
+    )
+    psr_sums = _amount_sums_by_group(
+        work, group_ids=group_ids, columns=psr_cols, primary_mask=None
+    )
     parts = [
         _aggregate_loss_row(
             group,
@@ -614,14 +692,16 @@ def aggregate_monitoring_by_loss(
             call_col=call_col,
             call_date_col=call_date_col,
             application_col=application_col,
-            amount_cols=amount_cols,
             status_col=status_col,
             recommended_col=recommended_col,
-            psr_amount_cols=psr_amount_cols,
         )
         for loss_key, group in work.groupby(loss_col, sort=False, dropna=False)
     ]
-    return pd.DataFrame(parts).reset_index(drop=True), n_before - len(parts)
+    out = pd.DataFrame(parts).reset_index(drop=True)
+    for extra in (sums, psr_sums):
+        if not extra.empty:
+            out[extra.columns] = extra.reset_index(drop=True)
+    return out, n_before - len(parts)
 
 
 def _aggregate_incident_row(
@@ -635,6 +715,7 @@ def _aggregate_incident_row(
     call_date_col: str | None,
     application_col: str | None,
     amount_cols: set[str] | None = None,
+    numeric_cols: set[str] | None = None,
     status_col: str | None = None,
     recommended_col: str | None = None,
     psr_amount_cols: set[str] | None = None,
@@ -646,28 +727,26 @@ def _aggregate_incident_row(
     только по «Первичный», ПСР — по всем статусам; флаги — max;
     последние суммы по дате заявления; статус — первичный, если есть.
     """
-    selected_idx = _first_called_loss_index(
-        group,
-        result_col=result_col,
-        call_col=call_col,
-        call_date_col=call_date_col,
-        application_col=application_col,
-        loss_col=loss_col,
-    )
     called = _called_mask(
         group,
         result_col=result_col,
         call_col=call_col,
         call_date_col=call_date_col,
     )
+    selected_idx = _first_called_loss_index(
+        group,
+        called=called,
+        application_col=application_col,
+        loss_col=loss_col,
+    )
     has_call = bool(called.loc[selected_idx])
-    status_series = (
-        group[status_col]
-        if status_col is not None and status_col in group.columns
-        else None
+    primary_mask = (
+        group[_PRIMARY_ROW_COL] if _PRIMARY_ROW_COL in group.columns else None
     )
     out: dict[str, Any] = {}
     for column in group.columns:
+        if column == _PRIMARY_ROW_COL:
+            continue
         series = group[column]
         if column == incident_col:
             out[column] = _first_non_empty(series)
@@ -714,7 +793,7 @@ def _aggregate_incident_row(
         elif column in MAX_FLAG_COLUMNS:
             out[column] = _numeric_max(series)
         elif status_col is not None and column == status_col:
-            out[column] = _preferred_status(series)
+            out[column] = _preferred_status(series, primary_mask)
         elif column in KEEP_FIRST_COLUMNS:
             out[column] = group.loc[selected_idx, column]
         elif column in MODE_COLUMNS:
@@ -725,17 +804,15 @@ def _aggregate_incident_row(
             if psr_amount_cols and column in psr_amount_cols:
                 out[column] = _to_numeric(series).sum(min_count=1)
             else:
-                out[column] = _sum_primary(series, status_series)
+                out[column] = _sum_primary(series, primary_mask)
+        elif numeric_cols and column in numeric_cols:
+            out[column] = _sum_primary(series, primary_mask)
         elif pd.api.types.is_datetime64_any_dtype(series):
             out[column] = group.loc[selected_idx, column]
         elif pd.api.types.is_bool_dtype(series):
             out[column] = bool(series.fillna(False).any())
         else:
-            num = pd.to_numeric(series, errors="coerce")
-            if num.notna().any() and num.notna().mean() >= 0.8:
-                out[column] = _sum_primary(series, status_series)
-            else:
-                out[column] = group.loc[selected_idx, column]
+            out[column] = group.loc[selected_idx, column]
     out["_n_rows_collapsed"] = len(group)
     out["_loss_ids"] = out.get(loss_col, np.nan)
     return pd.Series(out)
@@ -796,6 +873,49 @@ def collapse_monitoring_to_incident(
     if work.empty:
         return work, stats
 
+    if status_col is not None and status_col in work.columns:
+        work[_PRIMARY_ROW_COL] = _primary_status_mask(work[status_col])
+    excluded = {
+        incident_col,
+        loss_col,
+        result_col,
+        _PRIMARY_ROW_COL,
+        *KEEP_FIRST_COLUMNS,
+        *MODE_COLUMNS,
+        *MAX_FLAG_COLUMNS,
+        *LAST_APPLICATION_AMOUNT_COLUMNS,
+        *MINIMIZATION_COLUMNS,
+        *_INCIDENT_LEVEL_AMOUNT_COLS,
+        *(amount_cols or set()),
+        *(psr_amount_cols or set()),
+    }
+    excluded.update(
+        col
+        for col in (
+            refund_col,
+            call_col,
+            call_date_col,
+            application_col,
+            status_col,
+            recommended_col,
+        )
+        if col is not None
+    )
+    numeric_cols = _numeric_sum_columns(work, excluded=excluded)
+    psr_cols = set(psr_amount_cols or ())
+    sum_cols = (
+        (numeric_cols | set(amount_cols or ()))
+        - psr_cols
+        - set(_INCIDENT_LEVEL_AMOUNT_COLS)
+    )
+    group_ids = work.groupby(incident_col, dropna=False, sort=False).ngroup()
+    mask = work[_PRIMARY_ROW_COL] if _PRIMARY_ROW_COL in work.columns else None
+    sums = _amount_sums_by_group(
+        work, group_ids=group_ids, columns=sum_cols, primary_mask=mask
+    )
+    psr_sums = _amount_sums_by_group(
+        work, group_ids=group_ids, columns=psr_cols, primary_mask=None
+    )
     counts = work.groupby(incident_col, dropna=False)[loss_col].nunique()
     stats["n_multi_loss_incidents"] = int((counts > 1).sum())
     parts = [
@@ -808,10 +928,8 @@ def collapse_monitoring_to_incident(
             call_col=call_col,
             call_date_col=call_date_col,
             application_col=application_col,
-            amount_cols=amount_cols,
             status_col=status_col,
             recommended_col=recommended_col,
-            psr_amount_cols=psr_amount_cols,
         )
         for incident_key, part in work.groupby(
             incident_col, dropna=False, sort=False
@@ -825,6 +943,9 @@ def collapse_monitoring_to_incident(
             for key, _ in work.groupby(incident_col, dropna=False, sort=False)
         ]
         out[incident_col] = keys
+    for extra in (sums, psr_sums):
+        if not extra.empty:
+            out[extra.columns] = extra.reset_index(drop=True)
     stats["n_incidents_after_collapse"] = len(out)
     return out, stats
 
