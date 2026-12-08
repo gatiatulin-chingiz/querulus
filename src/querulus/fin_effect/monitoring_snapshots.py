@@ -745,7 +745,7 @@ class WeeklySeriesResult:
     path_shares_weekly: pd.DataFrame = field(default_factory=pd.DataFrame)
     # ITT по филиалам (ult) на каждом успешном срезе
     filial_effects_weekly: pd.DataFrame = field(default_factory=pd.DataFrame)
-    # филиалы: «без инструментов» model < control (последний срез)
+    # филиалы: «без инструментов», gap control−model (последний срез)
     instruments_attention_latest: pd.DataFrame = field(
         default_factory=pd.DataFrame
     )
