@@ -109,6 +109,10 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
         "ОсновныеВыплатыЗаявление_Затраты на хранение",
     ),
     "refund_form": ("ФормаВозмещения", "Форма возмещения"),
+    "writeoff_tso": (
+        "УбытокСписан_НеПредоставлениеТСнаОсмотр",
+        "Убыток списан (непредоставление ТС на осмотр)",
+    ),
     "model_call": (
         "ВызовМодельСутяжность",
         "Вызов модели сутяжности",
@@ -156,13 +160,12 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
 # Общие фильтры аналитики (витрина / Excel).
 EXCLUDED_FILIAL_NEEDLES = ("архангельск", "марийск")
 ALLOWED_REFUND_FORM_NEEDLES = ("денежн", "ремонт", "соглашен")
-PRIMARY_LOSS_STATUS_NEEDLES = ("первичн",)
 
 # MSSQL-витрина = 1:1 копия Excel-отчёта.
 VITRINA_TABLE_DEFAULT = "[OISUU_report].[dbo].[ВитринаСутяжность]"
 INCIDENT_FU_COL = "ЕстьОбращениеКФУВИнциденте"
 INCIDENT_COURT_COL = "ЕстьОбращениеКСудуВИнциденте"
-# Σ выплат ПСР по всем убыткам инцидента (нужно до фильтра «первичный»)
+# Σ выплат ПСР по всем строкам инцидента (до схлопывания убытков)
 INCIDENT_PSR_PRETENSION_COL = "СуммаВыплатыПоПретензииВИнциденте"
 INCIDENT_PSR_FU_COL = "СуммаВыплатыПоФУВИнциденте"
 INCIDENT_PSR_COURT_COL = "СуммаВыплатыПоСудуВИнциденте"
@@ -259,9 +262,10 @@ def enrich_incident_path_flags(df: pd.DataFrame) -> pd.DataFrame:
     """Агрегировать ФУ/суд и суммы ПСР на инцидент для каждой строки.
 
     Флаги ``ЕстьОбращениеКФУВИнциденте`` / ``ЕстьОбращениеКСудуВИнциденте`` =
-    max по убыткам. Суммы претензия/ФУ/суд — Σ по всем убыткам инцидента
+    max по убыткам. Суммы претензия/ФУ/суд — Σ по всем строкам инцидента
     (на «первичных» строках сами суммы обычно 0, а факт выплат на других
-    убытках того же инцидента).
+    убытках того же инцидента). Статус убытка — не фильтр: убыток без
+    первичной строки остаётся в расчёте.
     """
     out = df.copy()
     inc_col = resolve_column(out, "incident")
@@ -650,13 +654,11 @@ def analytics_base_mask(
             allowed = allowed | text.str.contains(needle, na=False)
         mask = mask & allowed
 
-    status_col = resolve_column(df, "loss_status")
-    if status_col is not None:
-        text = df[status_col].fillna("").astype(str).str.casefold()
-        primary = pd.Series(False, index=df.index)
-        for needle in PRIMARY_LOSS_STATUS_NEEDLES:
-            primary = primary | text.str.contains(needle, na=False)
-        mask = mask & primary
+    # «Фильтр только 0» из «Как группировать инцидент.xlsx»: строки,
+    # списанные без предоставления ТС на осмотр (=1), в расчёт не входят.
+    writeoff_tso_col = resolve_column(df, "writeoff_tso")
+    if writeoff_tso_col is not None:
+        mask = mask & _to_numeric(df[writeoff_tso_col]).eq(0)
 
     auto_col = resolve_column(df, "auto_object")
     if auto_col is not None:

@@ -44,6 +44,48 @@ COURT_FEE_DEFAULT = 15_000.0
 RETRO_AS_OF_DEFAULT = "2025-06-30"
 RESULT_OUT_OF_MODEL = -100
 RESULT_ELIGIBLE = (0, 1, RESULT_OUT_OF_MODEL)
+# Правила схлопывания из «Как группировать инцидент.xlsx».
+KEEP_FIRST_COLUMNS = (
+    "ЗонаУрегулирования",
+    "Филиал",
+    "ДатаЗаявления",
+    "ДатаСобытия",
+    "ДатаУрегулирования",
+    "Процесс",
+    "Тип заявителя",
+    "ВозрастЗаявителя",
+    "СпособПолученияЗаявления",
+    "ОформленоГИБДД",
+    "ТипОбъектаАвтотранспорт",
+    "Категория ТС потерпевшего",
+    "Тип владельца транспортного средства",
+    "Возраст ТС потерпевшего",
+    "УбытокСтатус",
+)
+MODE_COLUMNS = ("ТипПретензии",)
+MAX_FLAG_COLUMNS = (
+    "Заключено соглашение",
+    "Был ли учет соглашения",
+    "ВызовМодельСогласен",
+    "Учет соглашения",
+    "Выплата по модели",
+    "Выплата по модели в Инциденте",
+    "Претензия",
+    "ЕстьПретензияВИнциденте",
+    "ЕстьПретензия",
+    "Обращение к ФУ",
+    "ОбращениеКФУ",
+    "Обращение к суду",
+    "ОбращениеКСуду",
+    "Обращение в суд",
+)
+LAST_APPLICATION_AMOUNT_COLUMNS = (
+    "СуммаРемонтаБезУчётаИзноса",
+    "Сумма ремонта без учета износа",
+    "СтоимостьСУчетомИзноса",
+    "Стоимость с учетом износа",
+)
+MINIMIZATION_COLUMNS = ("ИтоговыйПроцентМинимизации",)
 # Классы рычагов доплаты при соглашении (взаимоисключающие).
 INSTRUMENT_MODEL = "модель"
 INSTRUMENT_MODEL_RULES = "модель + правила"
@@ -283,25 +325,6 @@ def _series_mode(series: pd.Series) -> Any:
     return clean.value_counts().index[0]
 
 
-def _collapse_result_check(series: pd.Series) -> float:
-    """РезультатПроверки на инцидент: Null игнорируем, 0/1/−100 размазываем.
-
-    Если в инциденте есть −100 и Null → −100 (control на весь инцидент).
-    Аналогично для 0/1. При конфликте нескольких непустых — мода,
-    ничья: −100, затем 1, затем 0.
-    """
-    num = pd.to_numeric(series, errors="coerce")
-    valid = num[num.isin(RESULT_ELIGIBLE)]
-    if valid.empty:
-        return np.nan
-    counts = valid.value_counts()
-    top = counts[counts == counts.max()].index.astype(float).tolist()
-    for preferred in (float(RESULT_OUT_OF_MODEL), 1.0, 0.0):
-        if preferred in top:
-            return preferred
-    return float(top[0])
-
-
 def _is_writeoff_refund(series: pd.Series) -> pd.Series:
     text = series.fillna("").astype(str).str.casefold()
     mask = pd.Series(False, index=series.index)
@@ -318,38 +341,362 @@ def _is_allowed_refund(series: pd.Series) -> pd.Series:
     return mask
 
 
-def _aggregate_row_group(
+def _numeric_max(series: pd.Series) -> float:
+    num = _to_numeric(series).dropna()
+    return float(num.max()) if not num.empty else np.nan
+
+
+def _last_numeric(series: pd.Series) -> float:
+    num = _to_numeric(series).dropna()
+    return float(num.iloc[-1]) if not num.empty else np.nan
+
+
+def _first_non_empty(series: pd.Series) -> Any:
+    vals = series.dropna().astype("string").str.strip()
+    vals = vals[vals.ne("") & vals.str.casefold().ne("nan")]
+    return vals.iloc[0] if not vals.empty else np.nan
+
+
+def _preferred_status(series: pd.Series) -> Any:
+    """«УбытокСтатус — берём первичный»; иначе первая строка."""
+    primary = _primary_status_mask(series)
+    if primary.any():
+        return series[primary].iloc[0]
+    return series.iloc[0]
+
+
+def _primary_status_mask(series: pd.Series) -> pd.Series:
+    text = series.fillna("").astype(str).str.casefold()
+    return text.str.contains("первичн", na=False)
+
+
+def _sum_primary(series: pd.Series, status_series: pd.Series | None) -> float:
+    """SUM только по строкам «Первичный»; без колонки статуса — по всем."""
+    if status_series is not None:
+        series = series.loc[_primary_status_mask(status_series)]
+    num = _to_numeric(series).dropna()
+    return float(num.sum()) if not num.empty else np.nan
+
+
+def _called_mask(
     group: pd.DataFrame,
     *,
     result_col: str,
+    call_col: str | None,
+    call_date_col: str | None,
+) -> pd.Series:
+    mask = pd.Series(False, index=group.index)
+    if call_col is not None and call_col in group.columns:
+        mask = mask | _to_numeric(group[call_col]).fillna(0).gt(0)
+    if call_date_col is not None and call_date_col in group.columns:
+        dates = pd.to_datetime(group[call_date_col], errors="coerce")
+        mask = mask | dates.notna()
+    if result_col in group.columns:
+        mask = mask | _to_numeric(group[result_col]).notna()
+    return mask
+
+
+def _model_decision_index(
+    group: pd.DataFrame,
+    *,
+    result_col: str,
+    call_col: str | None,
+    call_date_col: str | None,
+) -> Any | None:
+    """Строка с решением модели: у убытка оно одно (первый вызов)."""
+    called = _called_mask(
+        group,
+        result_col=result_col,
+        call_col=call_col,
+        call_date_col=call_date_col,
+    )
+    if not called.any():
+        return None
+    subset = group.loc[called]
+    if call_date_col is not None and call_date_col in subset.columns:
+        dates = pd.to_datetime(subset[call_date_col], errors="coerce")
+        if dates.notna().any():
+            return dates.idxmin()
+    return subset.index[0]
+
+
+def _loss_order(
+    group: pd.DataFrame,
+    *,
+    application_col: str | None,
+    loss_col: str,
+) -> pd.Index:
+    """Порядок убытков: ДатаЗаявления asc, затем номер убытка asc."""
+    if application_col is not None and application_col in group.columns:
+        dates = pd.to_datetime(group[application_col], errors="coerce")
+    else:
+        dates = pd.Series(pd.NaT, index=group.index)
+    losses = group[loss_col].astype("string").fillna("")
+    order = pd.DataFrame({"d": dates, "l": losses}, index=group.index)
+    return order.sort_values(
+        ["d", "l"], na_position="last", kind="stable"
+    ).index
+
+
+def _first_called_loss_index(
+    group: pd.DataFrame,
+    *,
+    result_col: str,
+    call_col: str | None,
+    call_date_col: str | None,
+    application_col: str | None,
+    loss_col: str,
+) -> Any:
+    """Первый по дате заявления убыток, где вызывалась модель."""
+    called = _called_mask(
+        group,
+        result_col=result_col,
+        call_col=call_col,
+        call_date_col=call_date_col,
+    )
+    order = _loss_order(
+        group, application_col=application_col, loss_col=loss_col
+    )
+    for idx in order:
+        if bool(called.loc[idx]):
+            return idx
+    return order[0]
+
+
+def _value_at_last_loss_date(
+    group: pd.DataFrame, column: str, application_col: str | None
+) -> Any:
+    """«Последняя по дате убытка сумма»: убыток с максимальной датой."""
+    if application_col is not None and application_col in group.columns:
+        dates = pd.to_datetime(group[application_col], errors="coerce")
+        if dates.notna().any():
+            last = group.loc[dates.eq(dates.max()), column]
+            num = _to_numeric(last).dropna()
+            if not num.empty:
+                return float(num.iloc[-1])
+            raw = last.dropna()
+            return raw.iloc[-1] if not raw.empty else np.nan
+    num = _to_numeric(group[column]).dropna()
+    return float(num.iloc[-1]) if not num.empty else np.nan
+
+
+def _aggregate_loss_row(
+    group: pd.DataFrame,
+    *,
+    loss_key: Any,
     incident_col: str,
     loss_col: str,
-    refund_col: str | None,
+    result_col: str,
+    call_col: str | None,
+    call_date_col: str | None,
+    application_col: str | None,
+    amount_cols: set[str] | None = None,
+    status_col: str | None = None,
+    recommended_col: str | None = None,
+    psr_amount_cols: set[str] | None = None,
 ) -> pd.Series:
-    """Схлопывание строк: текст/категории — мода, числа — сумма, даты — min.
+    """Одна строка на убыток: суммы по строкам, атрибуты — keep first.
 
-    Номера инцидента/убытка — ID: не сумма и не «взять один» наугад.
-    Инцидент = ключ группы; убытки = список уникальных номеров через «; ».
-    Форма соглашения приоритетнее самой частой формы возмещения.
+    Решение модели (Result, флаг, дата, рекомендованная сумма) берётся
+    как есть из строки первого вызова. Обычные денежные колонки
+    суммируются только по статусу «Первичный», ПСР — по всем строкам.
     """
+    model_idx = _model_decision_index(
+        group,
+        result_col=result_col,
+        call_col=call_col,
+        call_date_col=call_date_col,
+    )
+    status_series = (
+        group[status_col]
+        if status_col is not None and status_col in group.columns
+        else None
+    )
+    out: dict[str, Any] = {}
+    for column in group.columns:
+        series = group[column]
+        if column == loss_col:
+            out[column] = loss_key
+        elif column == incident_col:
+            out[column] = _first_non_empty(series)
+        elif call_date_col is not None and column == call_date_col:
+            dates = pd.to_datetime(series, errors="coerce")
+            out[column] = dates.min() if dates.notna().any() else pd.NaT
+        elif column == result_col:
+            out[column] = (
+                group.loc[model_idx, column]
+                if model_idx is not None
+                else np.nan
+            )
+        elif call_col is not None and column == call_col:
+            if model_idx is not None:
+                value = group.loc[model_idx, column]
+                out[column] = (
+                    value if not pd.isna(value) else _numeric_max(series)
+                )
+            else:
+                out[column] = _numeric_max(series)
+        elif recommended_col is not None and column == recommended_col:
+            out[column] = (
+                group.loc[model_idx, column]
+                if model_idx is not None
+                else np.nan
+            )
+        elif column in LAST_APPLICATION_AMOUNT_COLUMNS:
+            out[column] = _value_at_last_loss_date(
+                group, column, application_col
+            )
+        elif column in MINIMIZATION_COLUMNS:
+            out[column] = _last_numeric(series)
+        elif column in MAX_FLAG_COLUMNS:
+            out[column] = _numeric_max(series)
+        elif status_col is not None and column == status_col:
+            out[column] = _preferred_status(series)
+        elif column in KEEP_FIRST_COLUMNS:
+            out[column] = series.iloc[0]
+        elif column in MODE_COLUMNS:
+            out[column] = _series_mode(series)
+        elif column in _INCIDENT_LEVEL_AMOUNT_COLS:
+            out[column] = _numeric_max(series)
+        elif amount_cols and column in amount_cols:
+            if psr_amount_cols and column in psr_amount_cols:
+                out[column] = _to_numeric(series).sum(min_count=1)
+            else:
+                out[column] = _sum_primary(series, status_series)
+        elif pd.api.types.is_datetime64_any_dtype(series):
+            out[column] = series.iloc[0]
+        elif pd.api.types.is_bool_dtype(series):
+            out[column] = bool(series.fillna(False).any())
+        else:
+            num = pd.to_numeric(series, errors="coerce")
+            if num.notna().any() and num.notna().mean() >= 0.8:
+                out[column] = _sum_primary(series, status_series)
+            else:
+                out[column] = series.iloc[0]
+    return pd.Series(out)
+
+
+def aggregate_monitoring_by_loss(
+    df: pd.DataFrame,
+    *,
+    loss_col: str,
+    incident_col: str,
+    result_col: str,
+    call_col: str | None,
+    call_date_col: str | None,
+    application_col: str | None,
+    amount_cols: set[str] | None = None,
+    status_col: str | None = None,
+    recommended_col: str | None = None,
+    psr_amount_cols: set[str] | None = None,
+) -> tuple[pd.DataFrame, int]:
+    """Свернуть строки до одного убытка по правилам Excel.
+
+    Сначала суммы по строкам одного убытка, затем keep first по атрибутам
+    (сортировка по номеру убытка). Возвращает (frame, число убранных строк).
+    """
+    if loss_col not in df.columns:
+        raise KeyError(f"Нет колонки убытка: {loss_col}")
+    n_before = len(df)
+    work = df.reset_index(drop=True)
+    if work.empty:
+        return work, 0
+    work = work.sort_values(
+        loss_col, key=lambda s: s.astype("string"), kind="stable"
+    ).reset_index(drop=True)
+    parts = [
+        _aggregate_loss_row(
+            group,
+            loss_key=loss_key,
+            incident_col=incident_col,
+            loss_col=loss_col,
+            result_col=result_col,
+            call_col=call_col,
+            call_date_col=call_date_col,
+            application_col=application_col,
+            amount_cols=amount_cols,
+            status_col=status_col,
+            recommended_col=recommended_col,
+            psr_amount_cols=psr_amount_cols,
+        )
+        for loss_key, group in work.groupby(loss_col, sort=False, dropna=False)
+    ]
+    return pd.DataFrame(parts).reset_index(drop=True), n_before - len(parts)
+
+
+def _aggregate_incident_row(
+    group: pd.DataFrame,
+    *,
+    incident_col: str,
+    loss_col: str,
+    result_col: str,
+    refund_col: str | None,
+    call_col: str | None,
+    call_date_col: str | None,
+    application_col: str | None,
+    amount_cols: set[str] | None = None,
+    status_col: str | None = None,
+    recommended_col: str | None = None,
+    psr_amount_cols: set[str] | None = None,
+) -> pd.Series:
+    """Схлопывание убытков в инцидент по правилам Excel.
+
+    Атрибуты и решение модели берутся из первого по ДатаЗаявления
+    убытка, где вызывалась модель; Result — как есть. Обычные суммы —
+    только по «Первичный», ПСР — по всем статусам; флаги — max;
+    последние суммы по дате заявления; статус — первичный, если есть.
+    """
+    selected_idx = _first_called_loss_index(
+        group,
+        result_col=result_col,
+        call_col=call_col,
+        call_date_col=call_date_col,
+        application_col=application_col,
+        loss_col=loss_col,
+    )
+    called = _called_mask(
+        group,
+        result_col=result_col,
+        call_col=call_col,
+        call_date_col=call_date_col,
+    )
+    has_call = bool(called.loc[selected_idx])
+    status_series = (
+        group[status_col]
+        if status_col is not None and status_col in group.columns
+        else None
+    )
     out: dict[str, Any] = {}
     for column in group.columns:
         series = group[column]
         if column == incident_col:
-            vals = series.dropna().astype("string").str.strip()
-            vals = vals[vals.ne("") & vals.str.casefold().ne("nan")]
-            out[column] = vals.iloc[0] if not vals.empty else np.nan
-            continue
-        if column == loss_col:
+            out[column] = _first_non_empty(series)
+        elif column == loss_col:
             vals = series.dropna().astype("string").str.strip()
             vals = vals[vals.ne("") & vals.str.casefold().ne("nan")]
             uniq = list(dict.fromkeys(vals.tolist()))
             out[column] = "; ".join(uniq) if uniq else np.nan
-            continue
-        if column == result_col:
-            out[column] = _collapse_result_check(series)
-            continue
-        if column == refund_col:
+        elif call_date_col is not None and column == call_date_col:
+            out[column] = (
+                group.loc[selected_idx, column] if has_call else pd.NaT
+            )
+        elif column == result_col:
+            out[column] = (
+                group.loc[selected_idx, column] if has_call else np.nan
+            )
+        elif call_col is not None and column == call_col:
+            if has_call:
+                value = group.loc[selected_idx, column]
+                out[column] = (
+                    value if not pd.isna(value) else _numeric_max(series)
+                )
+            else:
+                out[column] = _numeric_max(series)
+        elif recommended_col is not None and column == recommended_col:
+            out[column] = (
+                group.loc[selected_idx, column] if has_call else np.nan
+            )
+        elif refund_col is not None and column == refund_col:
             agreements = series.loc[
                 series.astype("string")
                 .str.casefold()
@@ -358,49 +705,40 @@ def _aggregate_row_group(
             out[column] = _series_mode(
                 agreements if not agreements.empty else series
             )
-            continue
-        if pd.api.types.is_datetime64_any_dtype(series):
-            out[column] = series.min()
-            continue
-        if pd.api.types.is_bool_dtype(series):
+        elif column in LAST_APPLICATION_AMOUNT_COLUMNS:
+            out[column] = _value_at_last_loss_date(
+                group, column, application_col
+            )
+        elif column in MINIMIZATION_COLUMNS:
+            out[column] = _last_numeric(series)
+        elif column in MAX_FLAG_COLUMNS:
+            out[column] = _numeric_max(series)
+        elif status_col is not None and column == status_col:
+            out[column] = _preferred_status(series)
+        elif column in KEEP_FIRST_COLUMNS:
+            out[column] = group.loc[selected_idx, column]
+        elif column in MODE_COLUMNS:
+            out[column] = _series_mode(series)
+        elif column in _INCIDENT_LEVEL_AMOUNT_COLS:
+            out[column] = _numeric_max(series)
+        elif amount_cols and column in amount_cols:
+            if psr_amount_cols and column in psr_amount_cols:
+                out[column] = _to_numeric(series).sum(min_count=1)
+            else:
+                out[column] = _sum_primary(series, status_series)
+        elif pd.api.types.is_datetime64_any_dtype(series):
+            out[column] = group.loc[selected_idx, column]
+        elif pd.api.types.is_bool_dtype(series):
             out[column] = bool(series.fillna(False).any())
-            continue
-        if column in _INCIDENT_LEVEL_AMOUNT_COLS:
-            as_num = pd.to_numeric(series, errors="coerce")
-            out[column] = float(as_num.max()) if as_num.notna().any() else 0.0
-            continue
-        if pd.api.types.is_numeric_dtype(series):
-            out[column] = series.sum(min_count=1)
-            continue
-        # object/string и смешанные: пробуем числовую сумму, иначе мода
-        # (идентификаторы уже обработаны выше)
-        as_num = pd.to_numeric(series, errors="coerce")
-        if as_num.notna().any() and as_num.isna().sum() <= series.isna().sum():
-            non_null_raw = series.dropna()
-            if not non_null_raw.empty and as_num.notna().mean() >= 0.8:
-                out[column] = as_num.sum(min_count=1)
-                continue
-        out[column] = _series_mode(series)
+        else:
+            num = pd.to_numeric(series, errors="coerce")
+            if num.notna().any() and num.notna().mean() >= 0.8:
+                out[column] = _sum_primary(series, status_series)
+            else:
+                out[column] = group.loc[selected_idx, column]
     out["_n_rows_collapsed"] = len(group)
     out["_loss_ids"] = out.get(loss_col, np.nan)
     return pd.Series(out)
-
-
-def dedupe_monitoring_by_loss(
-    df: pd.DataFrame,
-    *,
-    loss_col: str,
-    result_col: str,
-) -> tuple[pd.DataFrame, int]:
-    """Одна строка на номер убытка (keep first; без суммирования дублей)."""
-    _ = result_col  # совместимость сигнатуры / будущие правила конфликта
-    if loss_col not in df.columns:
-        raise KeyError(f"Нет колонки убытка: {loss_col}")
-    n_before = len(df)
-    out = df.drop_duplicates(subset=[loss_col], keep="first").copy()
-    out = out.reset_index(drop=True)
-    out["_n_rows_collapsed"] = 1
-    return out, n_before - len(out)
 
 
 def _psr_sums_by_incident(
@@ -409,7 +747,7 @@ def _psr_sums_by_incident(
     incident_col: str,
     psr_columns: dict[str, str],
 ) -> dict[str, pd.Series]:
-    """Σ претензия / ФУ / суд по убыткам инцидента (до фильтра «первичный»)."""
+    """Σ претензия / ФУ / суд по всем строкам инцидента."""
     keys = df[incident_col].astype("string")
     out: dict[str, pd.Series] = {}
     for key, column in psr_columns.items():
@@ -425,12 +763,19 @@ def collapse_monitoring_to_incident(
     loss_col: str,
     result_col: str,
     refund_col: str | None,
+    call_col: str | None = None,
+    call_date_col: str | None = None,
+    application_col: str | None = None,
+    amount_cols: set[str] | None = None,
+    status_col: str | None = None,
+    recommended_col: str | None = None,
+    psr_amount_cols: set[str] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, int]]:
-    """Схлопнуть убытки в инцидент.
+    """Схлопнуть убытки в инцидент по правилам Excel.
 
     Списанные по форме возмещения не входят в схлопывание (исключаются).
-    Остальные: ResultПроверки размазывается с непустых 0/1/−100; числа — sum,
-    текст — mode, но форма соглашения имеет приоритет.
+    Атрибуты и решение модели — из первого вызванного убытка по дате
+    заявления; обычные суммы — только «Первичный», ПСР — по всем.
     """
     work = df.copy()
     stats = {
@@ -451,19 +796,22 @@ def collapse_monitoring_to_incident(
     if work.empty:
         return work, stats
 
-    multi = work.groupby(incident_col, dropna=False)[loss_col].transform(
-        "nunique"
-    )
-    stats["n_multi_loss_incidents"] = int(
-        work.loc[multi.gt(1), incident_col].nunique(dropna=False)
-    )
+    counts = work.groupby(incident_col, dropna=False)[loss_col].nunique()
+    stats["n_multi_loss_incidents"] = int((counts > 1).sum())
     parts = [
-        _aggregate_row_group(
+        _aggregate_incident_row(
             part,
-            result_col=result_col,
             incident_col=incident_col,
             loss_col=loss_col,
+            result_col=result_col,
             refund_col=refund_col,
+            call_col=call_col,
+            call_date_col=call_date_col,
+            application_col=application_col,
+            amount_cols=amount_cols,
+            status_col=status_col,
+            recommended_col=recommended_col,
+            psr_amount_cols=psr_amount_cols,
         )
         for incident_key, part in work.groupby(
             incident_col, dropna=False, sort=False
@@ -894,22 +1242,45 @@ def _prepare_monitoring_contract(
         "model_call_date",
         "Дата вызова модели сутяжности",
     )
+    call_col = resolve_column(df, "model_call")
     application_col = _required_alias(df, "application_date", "ДатаЗаявления")
     refund_col = resolve_column(df, "refund_form")
+    status_col = resolve_column(df, "loss_status")
     psr_columns = {
         key: _required_existing(df, candidates, f"ПСР: {key}")
         for key, candidates in PSR_AMOUNT_CANDIDATES.items()
     }
+    # Денежные поля контракта: locale-строки должны суммироваться, а не
+    # превращаться в моду. Идентификаторы, категории и флаги не трогаем.
+    money_columns = {
+        payment_col,
+        to_pay_col,
+        od_col,
+        other_costs_col,
+        resolve_column(df, "emr20_overpay"),
+        resolve_column(df, "director_limit_amount"),
+        *psr_columns.values(),
+        *(_INCIDENT_LEVEL_AMOUNT_COLS & set(df.columns)),
+    } - {None}
     warnings: list[str] = []
 
-    # 1) дедуп по номеру убытка
-    work, n_dup_rows = dedupe_monitoring_by_loss(
-        df, loss_col=loss_col, result_col=result_col
+    # 1) строки → один убыток: суммы по строкам, атрибуты keep first
+    work, n_dup_rows = aggregate_monitoring_by_loss(
+        df,
+        loss_col=loss_col,
+        incident_col=incident_col,
+        result_col=result_col,
+        call_col=call_col,
+        call_date_col=call_date_col,
+        application_col=application_col,
+        amount_cols=money_columns,
+        status_col=status_col,
+        recommended_col=recommended_col,
+        psr_amount_cols=set(psr_columns.values()),
     )
     if n_dup_rows:
         warnings.append(
-            f"Дедупликация по убытку: убрано/схлопнуто {n_dup_rows} "
-            "лишних строк."
+            f"Схлопывание строк убытка: объединено {n_dup_rows} лишних строк."
         )
 
     # даты до фильтров — иначе groupby может оставить object
@@ -918,7 +1289,7 @@ def _prepare_monitoring_contract(
         work[application_col], errors="coerce"
     )
 
-    # Σ ПСР по ВСЕМ убыткам инцидента — до primary (на первичных суммы = 0)
+    # Σ ПСР по всем убыткам инцидента — до схлопывания на инцидент
     psr_by_incident = _psr_sums_by_incident(
         work,
         incident_col=incident_col,
@@ -931,22 +1302,6 @@ def _prepare_monitoring_contract(
     if work.empty:
         raise ValueError("После базовых фильтров нет строк")
 
-    # Только денежные поля контракта: locale-строки должны суммироваться,
-    # а не превращаться в моду. Идентификаторы, категории и флаги не меняем.
-    money_columns = {
-        payment_col,
-        to_pay_col,
-        od_col,
-        recommended_col,
-        other_costs_col,
-        resolve_column(work, "emr20_overpay"),
-        resolve_column(work, "director_limit_amount"),
-        *psr_columns.values(),
-        *(_INCIDENT_LEVEL_AMOUNT_COLS & set(work.columns)),
-    }
-    for column in money_columns - {None}:
-        work[column] = _to_numeric(work[column])
-
     # 3) схлоп на инцидент; списанные по форме возмещения не входят
     work, collapse_stats = collapse_monitoring_to_incident(
         work,
@@ -954,6 +1309,13 @@ def _prepare_monitoring_contract(
         loss_col=loss_col,
         result_col=result_col,
         refund_col=refund_col,
+        call_col=call_col,
+        call_date_col=call_date_col,
+        application_col=application_col,
+        amount_cols=money_columns,
+        status_col=status_col,
+        recommended_col=recommended_col,
+        psr_amount_cols=set(psr_columns.values()),
     )
     if collapse_stats["n_writeoff_excluded"]:
         warnings.append(
@@ -1049,8 +1411,8 @@ def _prepare_monitoring_contract(
             "инцидентов; "
             "входит в Yult и вычитается из прогнозного хвоста."
         )
-    # Доли путей: на «первичных» строках суммы ПСР обычно 0 (они на
-    # претензионных/судебных убытках). Для shares — инцидентные флаги.
+    # Доли путей: суммы ПСР могут быть 0 в части строк источника;
+    # для shares — инцидентные флаги.
     pret_flag_col = resolve_column(work, "pretension")
     if pret_flag_col is not None:
         work["_path_pretension"] = (
@@ -1060,7 +1422,7 @@ def _prepare_monitoring_contract(
         work["_path_pretension"] = work["_psr_pretension"].gt(0)
         warnings.append(
             "Нет флага ЕстьПретензия* — доля претензий по сумме выплаты "
-            "(на первичных строках часто 0)."
+            "(в источнике суммы могут быть 0 у части строк)."
         )
     if INCIDENT_FU_COL in work.columns:
         work["_path_fu"] = _to_numeric(work[INCIDENT_FU_COL]).fillna(0).gt(0)
@@ -1693,7 +2055,7 @@ def _sample_loss_ids(
 
 
 def _instrument_attention_filials(filial: pd.DataFrame) -> pd.DataFrame:
-    """Филиалы: доля «без инструментов» в model меньше, чем в control."""
+    """Филиалы: доля «без инструментов», gap = control − model (оба знака)."""
     if filial.empty:
         return pd.DataFrame()
     none = filial.loc[
@@ -1726,14 +2088,11 @@ def _instrument_attention_filials(filial: pd.DataFrame) -> pd.DataFrame:
         out["share_of_incidents_pct_control"]
         - out["share_of_incidents_pct_model"]
     )
-    # model меньше control → gap_pp > 0
+    # Оставляем оба знака: gap_pp > 0 — модель чаще назначает инструменты,
+    # gap_pp < 0 — реже.
     out = out.loc[
         out["share_of_incidents_pct_model"].notna()
         & out["share_of_incidents_pct_control"].notna()
-        & (
-            out["share_of_incidents_pct_model"]
-            < out["share_of_incidents_pct_control"]
-        )
     ].copy()
     out = out.sort_values("gap_pp", ascending=False)
     return out.rename(
@@ -2499,7 +2858,7 @@ def estimate_agreement_instruments(
         )
     if not agreement_instruments_attention.empty:
         warnings.append(
-            "Филиалы: доля «без инструментов» в model < control: "
+            "Филиалы: доля «без инструментов» (gap control − model): "
             + ", ".join(
                 agreement_instruments_attention["filial"].astype(str).tolist()
             )
@@ -2622,7 +2981,7 @@ def _estimate_monitoring_effect(
     ) = _agreement_instrument_tables(current)
     if not agreement_instruments_attention.empty:
         warnings.append(
-            "Филиалы: доля «без инструментов» в model < control: "
+            "Филиалы: доля «без инструментов» (gap control − model): "
             + ", ".join(
                 agreement_instruments_attention["filial"].astype(str).tolist()
             )
@@ -2764,10 +3123,10 @@ __all__ = [
     "GroupRetroPriors",
     "MonitoringEffectResult",
     "TerminalRetroPriors",
+    "aggregate_monitoring_by_loss",
     "build_synthetic_claims_excel",
     "collapse_monitoring_to_incident",
     "compute_terminal_priors",
-    "dedupe_monitoring_by_loss",
     "estimate_agreement_instruments",
     "estimate_monitoring_effect",
     "filter_retro_lookback",

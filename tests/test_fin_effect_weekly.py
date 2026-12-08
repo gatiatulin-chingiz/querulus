@@ -302,8 +302,8 @@ class WeeklyFinEffectTests(unittest.TestCase):
         self.assertTrue(public.bootstrap_compliance_samples.empty)
         # Hypothetical execution remains distinct from actual paid amounts.
         model = public.frame.loc[public.frame["_group"].eq("model")].iloc[0]
-        self.assertEqual(model["_forced_extra"], 400)
-        self.assertEqual(model["_paid_base"], model["_paid_to_date"] + 400)
+        self.assertEqual(model["_forced_extra"], 200)
+        self.assertEqual(model["_paid_base"], model["_paid_to_date"] + 200)
 
     def test_empty_or_small_weeks_do_not_compute_priors(self):
         for empty in (True, False):
@@ -465,7 +465,7 @@ class WeeklyFinEffectTests(unittest.TestCase):
                 return_value=[_job(as_of="2026-05-10")],
             ),
             mock.patch.object(pipeline, "get_engine") as engine,
-            mock.patch.object(pipeline, "write_append_guarded") as write,
+            mock.patch.object(pipeline, "write_replace_weeks") as write,
             self.assertRaisesRegex(RuntimeError, "no ok rows"),
         ):
             pipeline.main()
@@ -518,7 +518,7 @@ class WeeklyFinEffectTests(unittest.TestCase):
             mock.patch.object(pipeline, "get_engine") as engine,
             mock.patch.object(pipeline, "connect_oisuu") as connect,
             mock.patch.object(
-                pipeline, "write_append_guarded", return_value=6
+                pipeline, "write_replace_weeks", return_value=6
             ) as write,
         ):
             with self.assertRaisesRegex(RuntimeError, "no ok rows"):
@@ -540,10 +540,8 @@ class WeeklyFinEffectTests(unittest.TestCase):
             .notna()
             .all()
         )
-        self.assertEqual(
-            write.call_args.kwargs["guard_cols"],
-            ["week_start", "stem", "slot", "filial"],
-        )
+        self.assertEqual(write.call_args.kwargs["key_cols"], ["stem", "slot"])
+        self.assertEqual(write.call_args.kwargs["week_col"], "week_start")
 
     def test_locale_money_is_summed_before_collapse_without_normalizing_flags(
         self,
@@ -555,7 +553,6 @@ class WeeklyFinEffectTests(unittest.TestCase):
                     "СуммаПлатежа",
                     "СуммаКВыплате",
                     "СуммаОсновногоДолгаЗаявлено",
-                    "Сумма рекомендованная к доплате по модулю",
                     "Иные затраты",
                     "ПереплатаЕМР+(безКВ)",
                     "СогласованнаяСуммаКВ",
@@ -569,6 +566,11 @@ class WeeklyFinEffectTests(unittest.TestCase):
                         f"1{space}000,00",
                         f"2{space}000,00",
                     ]
+                monitoring["Сумма рекомендованная к доплате по модулю"] = [
+                    "0,00",
+                    f"1{space}000,00",
+                    f"2{space}000,00",
+                ]
                 monitoring["СуммаПСРВИнциденте"] = [
                     "0,00",
                     "3 000,00",
@@ -590,8 +592,6 @@ class WeeklyFinEffectTests(unittest.TestCase):
                     "НомерИнцидент",
                     "Убыток",
                     "Категория",
-                    "Выплата по модели",
-                    "Заключено соглашение",
                     "РезультатПроверки",
                 ):
                     pd.testing.assert_series_equal(
@@ -600,10 +600,19 @@ class WeeklyFinEffectTests(unittest.TestCase):
                 model = prepared.loc[prepared["_group"].eq("model")].iloc[0]
                 for column in money_columns:
                     self.assertEqual(model[column], 3000, column)
+                # Рекомендованная сумма не суммируется: берётся из первого
+                # вызванного убытка (000002).
+                self.assertEqual(
+                    model["Сумма рекомендованная к доплате по модулю"],
+                    f"1{space}000,00",
+                )
                 self.assertEqual(
                     model["СуммаПСРВИнциденте"], 3000
                 )  # max, not sum
                 self.assertEqual(model["_paid_to_date"], 3000)
+                # Флаги схлопываются по max, не суммой.
+                self.assertEqual(model["Выплата по модели"], 1.0)
+                self.assertEqual(model["Заключено соглашение"], 1.0)
                 self.assertEqual(model["_incident"], "0002")
                 self.assertEqual(model["_loss"], "000002; 000003")
                 self.assertEqual(model["Категория"], "1 000,00")
