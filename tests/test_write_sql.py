@@ -89,5 +89,71 @@ class GuardedWriteTests(unittest.TestCase):
         self.assertEqual(set(write_sql._mssql_dtypes(frame)), {"label"})
 
 
+class ReplaceWeeksTests(unittest.TestCase):
+    def test_deletes_only_present_weeks_then_inserts(self):
+        new = pd.DataFrame(
+            {
+                "week_start": [
+                    date(2026, 5, 10),
+                    date(2026, 5, 17),
+                    date(2026, 5, 10),
+                ],
+                "stem": ["prod", "prod", "prod"],
+                "slot": ["main", "main", "main"],
+                "filial": ["(все)", "(все)", "Владимирский"],
+                "value": [1.0, 2.0, 3.0],
+            }
+        )
+        engine = mock.MagicMock()
+        conn = mock.Mock()
+        engine.begin.return_value.__enter__.return_value = conn
+        engine.begin.return_value.__exit__.return_value = False
+        with (
+            mock.patch.object(write_sql, "ensure_monitoring_tables"),
+            mock.patch.object(
+                write_sql,
+                "_require_existing_table",
+                return_value=list(new.columns),
+            ),
+            mock.patch.object(pd.DataFrame, "to_sql", autospec=True) as insert,
+        ):
+            count = write_sql.write_replace_weeks(
+                new,
+                engine=engine,
+                schema="agrafana",
+                table="metrics",
+                key_cols=["stem", "slot"],
+                week_col="week_start",
+            )
+        self.assertEqual(count, len(new))
+        # DELETE по каждой уникальной (stem, slot, week_start)-паре.
+        self.assertEqual(conn.execute.call_count, 2)
+        sql_text = str(conn.execute.call_args_list[0].args[0])
+        self.assertIn("DELETE FROM", sql_text)
+        self.assertIn("[week_start] = :week_start", sql_text)
+        params = conn.execute.call_args_list[0].args[1]
+        self.assertEqual(set(params), {"stem", "slot", "week_start"})
+        pd.testing.assert_frame_equal(insert.call_args.args[0], new)
+
+    def test_empty_frame_does_not_touch_table(self):
+        engine = mock.Mock()
+        with (
+            mock.patch.object(write_sql, "ensure_monitoring_tables"),
+            mock.patch.object(
+                write_sql, "_require_existing_table", return_value=[]
+            ),
+        ):
+            count = write_sql.write_replace_weeks(
+                pd.DataFrame(columns=["week_start", "stem"]),
+                engine=engine,
+                schema="agrafana",
+                table="metrics",
+                key_cols=["stem"],
+                week_col="week_start",
+            )
+        self.assertEqual(count, 0)
+        engine.begin.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

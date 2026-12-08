@@ -252,3 +252,64 @@ def write_append_guarded(
         "Wrote %s new rows to %s.%s (append)", len(to_write), schema, table
     )
     return len(to_write)
+
+
+def write_replace_weeks(
+    df: pd.DataFrame,
+    *,
+    engine: Engine,
+    table: str,
+    schema: str,
+    key_cols: list[str],
+    week_col: str,
+) -> int:
+    """Перезаписать недельные срезы по ключам (DELETE + INSERT).
+
+    Удаляются только (key_cols, week_col)-пары, которые есть в ``df``:
+    недели, отсутствующие в новом фрейме (например, failed-статус), не
+    трогаются. Нужен накопленным срезам финэффекта: новые убытки и
+    доплаты задним числом должны менять уже записанные прошлые недели,
+    чего guard-append не делает.
+    """
+    ensure_monitoring_tables(engine, schema=schema)
+    table_cols = _require_existing_table(engine, schema, table)
+    if df.empty:
+        logger.info("Skip empty frame for %s.%s", schema, table)
+        return 0
+
+    df = _align_to_table(df, table_cols, schema=schema, table=table)
+    for col in [*key_cols, week_col]:
+        if col not in df.columns:
+            raise ValueError(f"key column {col!r} missing in new frame")
+        if col not in table_cols:
+            raise ValueError(
+                f"key column {col!r} missing in {schema}.{table} — "
+                "add it outside the pipeline (no ALTER here)"
+            )
+
+    where = " AND ".join(f"[{_quote_ident(c)}] = :{c}" for c in key_cols)
+    delete_sql = text(
+        f"DELETE FROM [{_quote_ident(schema)}].[{_quote_ident(table)}] "
+        f"WHERE {where} AND [{_quote_ident(week_col)}] = :{week_col}"
+    )
+    keys = df[[*key_cols, week_col]].drop_duplicates()
+    with engine.begin() as conn:
+        for values in keys.itertuples(index=False, name=None):
+            params = dict(zip([*key_cols, week_col], values, strict=True))
+            conn.execute(delete_sql, params)
+        df.to_sql(
+            table,
+            con=conn,
+            schema=schema,
+            if_exists="append",
+            index=False,
+            dtype=_mssql_dtypes(df),
+        )
+    logger.info(
+        "Rewrote %s rows to %s.%s (%s weeks)",
+        len(df),
+        schema,
+        table,
+        len(keys),
+    )
+    return len(df)
