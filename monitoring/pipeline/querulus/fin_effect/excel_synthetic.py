@@ -36,6 +36,7 @@ def build_synthetic_claims_excel(
     psr = np.where(
         rng.random(n_rows) < 0.08, rng.uniform(1_000, 30_000, n_rows), 0.0
     )
+    applied = agreement & (rng.random(n_rows) < 0.8)
     frame = pd.DataFrame(
         {
             "Убыток": [f"SYN-{index:06d}" for index in range(n_rows)],
@@ -92,6 +93,12 @@ def build_synthetic_claims_excel(
                 (rng.random(n_rows) < 0.10) & agreement
             ).astype(int),
             "СогласованнаяСуммаКВ": 0.0,
+            # признак применения инструмента доплаты
+            "ДополнительныеВыплатыЗаявлено_Иные затраты": np.where(
+                applied,
+                rng.uniform(1_000, 50_000, n_rows),
+                0.0,
+            ),
         }
     )
     frame["СуммаКВыплате"] = frame["СуммаПлатежа"]

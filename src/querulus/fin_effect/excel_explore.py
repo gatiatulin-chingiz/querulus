@@ -113,6 +113,10 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
         "УбытокСписан_НеПредоставлениеТСнаОсмотр",
         "Убыток списан (непредоставление ТС на осмотр)",
     ),
+    "declared_extra_costs": (
+        "ДополнительныеВыплатыЗаявлено_Иные затраты",
+        "Дополнительные выплаты заявлено: иные затраты",
+    ),
     "model_call": (
         "ВызовМодельСутяжность",
         "Вызов модели сутяжности",
@@ -658,7 +662,7 @@ def analytics_base_mask(
     # списанные без предоставления ТС на осмотр (=1), в расчёт не входят.
     writeoff_tso_col = resolve_column(df, "writeoff_tso")
     if writeoff_tso_col is not None:
-        mask = mask & _to_numeric(df[writeoff_tso_col]).eq(0)
+        mask = mask & _to_numeric(df[writeoff_tso_col]).fillna(0).eq(0)
 
     auto_col = resolve_column(df, "auto_object")
     if auto_col is not None:

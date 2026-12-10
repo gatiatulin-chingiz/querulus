@@ -78,6 +78,10 @@ MAX_FLAG_COLUMNS = (
     "Обращение к суду",
     "ОбращениеКСуду",
     "Обращение в суд",
+    "УбытокСписан_НеПредоставлениеТСнаОсмотр",
+    "Убыток списан (непредоставление ТС на осмотр)",
+    "ДополнительныеВыплатыЗаявлено_Иные затраты",
+    "Дополнительные выплаты заявлено: иные затраты",
 )
 LAST_APPLICATION_AMOUNT_COLUMNS = (
     "СуммаРемонтаБезУчётаИзноса",
@@ -2083,10 +2087,12 @@ def _instrument_class_label(model_rec: bool, rules: bool) -> str:
 def _attach_agreement_instruments(
     frame: pd.DataFrame,
 ) -> tuple[pd.DataFrame, list[str]]:
-    """Флаги/суммы ЕМР+ и лимита директора + класс на инциденте.
+    """Применение инструмента + класс рычага на инциденте.
 
-    После схлопа 0/1 могут стать суммой по убыткам → gt(0) ≡ max.
-    Суммы уже просуммированы схлопом.
+    Инструмент применён, если «ДополнительныеВыплатыЗаявлено_Иные
+    затраты» > 0. Модель или иное — по «Выплата по модели»: выплата
+    была → модель, нет → правила (ЕМР+/лимит уточняют «модель +
+    правила»). Схлоп: 0/1 может стать суммой по убыткам → gt(0) ≡ max.
     """
     work = frame.copy()
     warnings: list[str] = []
@@ -2094,6 +2100,7 @@ def _attach_agreement_instruments(
     emr_amt_col = resolve_column(work, "emr20_overpay")
     dir_col = resolve_column(work, "director_limit")
     dir_amt_col = resolve_column(work, "director_limit_amount")
+    extra_col = resolve_column(work, "declared_extra_costs")
 
     missing_flags: list[str] = []
     if emr_col is not None:
@@ -2137,7 +2144,22 @@ def _attach_agreement_instruments(
                 "Нет колонки СогласованнаяСуммаКВ — "
                 "Σ лимита директора в классах = 0."
             )
-    work["_model_rec"] = work["_result"].eq(1)
+    work["_model_rec"] = work["_payout_by_model"].astype(bool)
+    if extra_col is not None:
+        work["_instrument_applied"] = (
+            _to_numeric(work[extra_col]).fillna(0.0).gt(0)
+        )
+    else:
+        work["_instrument_applied"] = work["_model_rec"] | work["_rules"]
+        warnings.append(
+            "Нет колонки ДополнительныеВыплатыЗаявлено_Иные затраты — "
+            "применение инструмента оценено по выплате по модели/ЕМР+/"
+            "лимиту."
+        )
+    work["_model_rec"] = work["_model_rec"] & work["_instrument_applied"]
+    work["_rules"] = work["_instrument_applied"] & (
+        ~work["_model_rec"] | work["_rules"]
+    )
     work["_instrument_class"] = [
         _instrument_class_label(bool(m), bool(r))
         for m, r in zip(

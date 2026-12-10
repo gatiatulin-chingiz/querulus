@@ -32,6 +32,7 @@ PSR_PRETENSION = "Cумма выплаты по претензии"
 STATUS = "УбытокСтатус"
 ZONE = "ЗонаУрегулирования"
 PRETENSION_TYPE = "ТипПретензии"
+WRITEOFF = "УбытокСписан_НеПредоставлениеТСнаОсмотр"
 
 
 def _row(loss, *, incident="I1", result=0, call_date="2026-01-05", **extra):
@@ -282,6 +283,7 @@ class LossStatusTests(unittest.TestCase):
     def test_loss_without_primary_row_stays_in_calculation(self):
         frame = pd.DataFrame([_row("L1")])
         frame[self.STATUS] = "Урегулирован"
+        frame[WRITEOFF] = 0
         frame["Филиал"] = "Владимирский"
         frame["ФормаВозмещения"] = "Денежная"
         frame["ТипОбъектаАвтотранспорт"] = 1
@@ -290,19 +292,46 @@ class LossStatusTests(unittest.TestCase):
 
 
 class WriteoffFlagTests(unittest.TestCase):
+    def _masked_losses(self, frame):
+        frame["Филиал"] = "Владимирский"
+        frame["ФормаВозмещения"] = "Денежная"
+        frame["ТипОбъектаАвтотранспорт"] = 1
+        if STATUS not in frame.columns:
+            frame[STATUS] = "Первичный"
+        aggregated, _ = _aggregate(frame)
+        mask = analytics_base_mask(aggregated, filial_scope="pilot")
+        return aggregated.loc[mask, LOSS].tolist()
+
     def test_only_zero_rows_survive(self):
         frame = pd.DataFrame(
             [
-                _row("L1", **{"УбытокСписан_НеПредоставлениеТСнаОсмотр": 0}),
-                _row("L2", **{"УбытокСписан_НеПредоставлениеТСнаОсмотр": 1}),
+                _row("L1", **{WRITEOFF: 0}),
+                _row("L2", **{WRITEOFF: 1}),
             ]
         )
-        frame["Филиал"] = "Владимирский"
-        frame["ФормаВозмещения"] = "Денежная"
-        frame["УбытокСтатус"] = "Первичный"
-        frame["ТипОбъектаАвтотранспорт"] = 1
-        mask = analytics_base_mask(frame, filial_scope="pilot")
-        self.assertEqual(frame.loc[mask, LOSS].tolist(), ["L1"])
+        self.assertEqual(self._masked_losses(frame), ["L1"])
+
+    def test_non_primary_loss_without_writeoff_stays(self):
+        # Флаг списания — свойство убытка, а не денежная сумма: убыток без
+        # строки «Первичный» не должен получать NaN и выпадать из базы.
+        frame = pd.DataFrame([_row("L1", **{WRITEOFF: 0})])
+        frame[STATUS] = "Претензионный"
+        self.assertEqual(self._masked_losses(frame), ["L1"])
+
+    def test_non_primary_written_off_loss_is_excluded(self):
+        frame = pd.DataFrame([_row("L1", **{WRITEOFF: 1})])
+        frame[STATUS] = "Претензионный"
+        self.assertEqual(self._masked_losses(frame), [])
+
+    def test_written_off_row_any_status_excludes_loss(self):
+        frame = pd.DataFrame(
+            [
+                _row("L1", **{WRITEOFF: 0}),
+                _row("L1", **{WRITEOFF: 1}),
+            ]
+        )
+        frame[STATUS] = ["Первичный", "Претензионный"]
+        self.assertEqual(self._masked_losses(frame), [])
 
 
 if __name__ == "__main__":
