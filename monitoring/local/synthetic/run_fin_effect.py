@@ -39,11 +39,6 @@ _MAIN_MODELS = (
         "label": "querulus_ansamble_2026_04_18_v1",
         "seed": 42,
     },
-    {
-        "stem": "UU_querulus_2026_11_05_12_44_24",
-        "label": "UU_querulus_2026_11_05_12_44_24",
-        "seed": 99,
-    },
 )
 
 
@@ -56,6 +51,7 @@ def _build_monitoring_claims(*, n_rows: int, seed: int) -> pd.DataFrame:
     psr = np.where(
         rng.random(n_rows) < 0.08, rng.uniform(1_000, 30_000, n_rows), 0.0
     )
+    applied = agreement & (rng.random(n_rows) < 0.8)
     frame = pd.DataFrame(
         {
             "Убыток": [f"SYN-{index:06d}" for index in range(n_rows)],
@@ -98,6 +94,11 @@ def _build_monitoring_claims(*, n_rows: int, seed: int) -> pd.DataFrame:
                 (rng.random(n_rows) < 0.10) & agreement
             ).astype(int),
             "СогласованнаяСуммаКВ": 0.0,
+            "ДополнительныеВыплатыЗаявлено_Иные затраты": np.where(
+                applied,
+                rng.uniform(1_000, 50_000, n_rows),
+                0.0,
+            ),
         }
     )
     frame["СуммаКВыплате"] = frame["СуммаПлатежа"]
