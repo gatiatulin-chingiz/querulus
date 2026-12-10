@@ -565,9 +565,8 @@ def _group_delta_table(
 
         read = (
             f"Сильнее потянул {leader} ({leader_dir}): "
-            f"control Δmean={_fmt(delta_control)}₽ → вклад {
-                _fmt(contrib_control)
-            }; "
+            f"control Δmean={_fmt(delta_control)}₽ → вклад "
+            f"{_fmt(contrib_control)}; "
             f"model Δmean={_fmt(delta_model)}₽ → вклад {_fmt(contrib_model)}"
         )
         rows.append(
@@ -1552,10 +1551,10 @@ def build_weekly_html(series: WeeklySeriesResult) -> str:
             rows=[
                 "На пару недель: new_ids = cur∖prev и shared с |Δpaid|≥1.",
                 (
-                    f"В топ: до {TOP_LOSS_DRIVERS_PER_KIND} new_incident и до "
-                    f"{
-                        TOP_LOSS_DRIVERS_PER_KIND
-                    } payment_update по |estimated_itt_pull|."
+                    "В топ: до "
+                    f"{TOP_LOSS_DRIVERS_PER_KIND} new_incident и до "
+                    f"{TOP_LOSS_DRIVERS_PER_KIND} payment_update по "
+                    "|estimated_itt_pull|."
                 ),
             ],
             formulas=[
