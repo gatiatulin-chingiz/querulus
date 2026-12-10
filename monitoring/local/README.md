@@ -16,7 +16,7 @@
 - `pipeline/fin_effect.py` → `Querulus_FinEffect` (wide: `week_start, stem, slot, filial`)
 - `pipeline/alert_email.py` → weekly mail (DAG: пн 09:00 после metrics; локально `ALERT_DRY_RUN=1`)
 
-DAG: ежедневно `0 9 * * *`; письмо только в понедельник (`is_monday_alert`).
+DAG: еженедельно по понедельникам `0 9 * * 1`; письмо в день запуска (`is_monday_alert`, FORCE_ALERT).
 
 **FinEffect:** расчёт в `examples/querulus/src/querulus/fin_effect/`.  
 В таблице: `filial='(все)'` — ITT/annual; `filial=<имя>` — coverage/paths/attn.

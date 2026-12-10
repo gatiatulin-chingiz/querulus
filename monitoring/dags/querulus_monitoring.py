@@ -40,7 +40,7 @@ task_name = "querulus_monitoring"
 # (можно зайти kubectl exec и посмотреть файлы)
 DEBUG = False
 # True → alert_email в любой день (без Airflow Variable / env на scheduler).
-# После проверки верни False — иначе письмо будет каждый daily run.
+# После проверки верни False — иначе письмо будет на каждом запуске.
 FORCE_ALERT = True
 
 # Contour GitLab: clone → каталог querulus_monitoring/ (= корень pipeline)
@@ -54,9 +54,7 @@ git_folder = "querulus_monitoring"
 # Между тасками не шарится.
 _work_root = f"/tmp/schedule/{task_name}"
 
-dag_schedule_interval = (
-    "0 9 * * *"  # ежедневно 09:00; письмо — только в понедельник
-)
+dag_schedule_interval = "0 9 * * 1"  # еженедельно по понедельникам 09:00
 
 default_args = {
     "owner": "querulus",
