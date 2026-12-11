@@ -721,7 +721,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Как модель меняет путь убытка: чаще ли дело заканчивается соглашением, реже ли доходит до претензии, ФУ или суда, чаще ли назначаются инструменты доплаты. Везде сравнение model против control, накопительно с начала пилота.\n\nРаботает только основная модель (main). На model и control убытки делятся по «РезультатПроверки»: −100 значит control. Фильтр «Филиал» действует на все три графика. «п.п.» — процентные пункты, простая разница двух процентов: 5% → 7% это +2 п.п.\n\n«Доли путей» — разница model − control по каждому пути. Плюс по соглашениям значит, что в model их доля выше, минус по претензиям, ФУ или суду — что ниже.\n\nДва нижних графика устроены одинаково. На графике только gap, разница model − control в процентных пунктах: первый — по соглашениям без применённого инструмента («ДополнительныеВыплатыЗаявлено_Иные затраты» = 0), второй — по общей доле соглашений. В тултипе при наведении видны доли control и model и сам gap по каждому филиалу; серия — филиал. Модель или правила определяются по «Выплате по модели»."
+        "content": "Как модель меняет путь убытка: чаще ли дело заканчивается соглашением, реже ли доходит до претензии, ФУ или суда, чаще ли назначаются инструменты доплаты. Везде сравнение model против control, накопительно с начала пилота.\n\nРаботает только основная модель (main). На model и control убытки делятся по «РезультатПроверки»: −100 значит control. Фильтр «Филиал» действует на все три графика. «п.п.» — процентные пункты, простая разница двух процентов: 5% → 7% это +2 п.п.\n\n«Доли путей» — разница model − control по каждому пути. Плюс по соглашениям значит, что в model их доля выше, минус по претензиям, ФУ или суду — что ниже.\n\nДва нижних графика устроены одинаково; под каждым — таблица последнего недельного среза по филиалам: control, model и gap в п.п. На графике только gap, разница model − control в процентных пунктах: первый — по соглашениям без применённого инструмента («ДополнительныеВыплатыЗаявлено_Иные затраты» = 0), второй — по общей доле соглашений. В тултипе при наведении видны доли control и model и сам gap по каждому филиалу; серия — филиал. Модель или правила определяются по «Выплате по модели»."
       }
     },
     {
@@ -909,6 +909,68 @@
       }
     },
     {
+      "id": 28,
+      "title": "Филиалы: соглашения без инструментов, model vs control (последняя неделя)",
+      "description": "Последний недельный срез по каждому филиалу: доля соглашений без применённого инструмента доплаты в control и в model и разница в п.п. Плюс значит, что в model таких соглашений больше, минус — меньше. Только основная модель (main); свод «(все)» и филиалы без рассчитанной доли не показываются. Фильтр «Филиал» действует.",
+      "type": "table",
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 147
+      },
+      "datasource": {
+        "type": "mssql",
+        "uid": "3pwe92_nz"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "WITH attn AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS model_name,\n    stem,\n    filial,\n    CONVERT(NVARCHAR(10), CAST(week_start AS DATE), 23) AS week_start,\n    CAST(ROUND(CAST(agr_control_pct AS DECIMAL(9,2)), 2) AS FLOAT) AS control_pct,\n    CAST(ROUND(CAST(agr_model_pct AS DECIMAL(9,2)), 2) AS FLOAT) AS model_pct,\n    CAST(ROUND(CAST(agr_model_pct AS DECIMAL(9,2)) - CAST(agr_control_pct AS DECIMAL(9,2)), 2) AS FLOAT) AS gap_pp,\n    ROW_NUMBER() OVER (\n      PARTITION BY stem, filial\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND agr_control_pct IS NOT NULL\n    AND agr_model_pct IS NOT NULL\n    AND filial <> N'(все)'\n    AND (\n      '${filial}' = '__all__'\n      OR filial = N'${filial}'\n    )\n)\nSELECT\n  filial AS [Филиал],\n  model_name AS [Модель],\n  stem AS [stem],\n  week_start AS [Срез недели],\n  control_pct AS [Без инструментов в control, %],\n  model_pct AS [Без инструментов в model, %],\n  gap_pp AS [gap model − control, п.п.]\nFROM attn\nWHERE rn = 1\nORDER BY gap_pp DESC, model_name, stem, filial",
+          "editorMode": "code",
+          "rawQuery": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 29,
+      "title": "Филиалы: все соглашения, model vs control (последняя неделя)",
+      "description": "То же самое, но по всем соглашениям, с инструментами доплаты и без. Последний недельный срез по каждому филиалу: доли в control и model и разница в п.п.; плюс значит, что в model соглашений больше. Только основная модель (main), свод «(все)» не входит. Фильтр «Филиал» действует.",
+      "type": "table",
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 165
+      },
+      "datasource": {
+        "type": "mssql",
+        "uid": "3pwe92_nz"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "WITH attn AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS model_name,\n    stem,\n    filial,\n    CONVERT(NVARCHAR(10), CAST(week_start AS DATE), 23) AS week_start,\n    CAST(ROUND(CAST(agreement_share_control AS DECIMAL(9,2)), 2) AS FLOAT) AS control_pct,\n    CAST(ROUND(CAST(agreement_share_model AS DECIMAL(9,2)), 2) AS FLOAT) AS model_pct,\n    CAST(ROUND(CAST(agreement_share_model AS DECIMAL(9,2)) - CAST(agreement_share_control AS DECIMAL(9,2)), 2) AS FLOAT) AS gap_pp,\n    ROW_NUMBER() OVER (\n      PARTITION BY stem, filial\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND agreement_share_control IS NOT NULL\n    AND agreement_share_model IS NOT NULL\n    AND filial <> N'(все)'\n    AND (\n      '${filial}' = '__all__'\n      OR filial = N'${filial}'\n    )\n)\nSELECT\n  filial AS [Филиал],\n  model_name AS [Модель],\n  stem AS [stem],\n  week_start AS [Срез недели],\n  control_pct AS [Соглашения в control, %],\n  model_pct AS [Соглашения в model, %],\n  gap_pp AS [gap model − control, п.п.]\nFROM attn\nWHERE rn = 1\nORDER BY gap_pp DESC, model_name, stem, filial",
+          "editorMode": "code",
+          "rawQuery": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2
+        },
+        "overrides": []
+      }
+    },
+    {
       "id": 27,
       "title": "Доля соглашений: gap model − control по неделям, п.п.",
       "description": "Насколько в model общая доля соглашений отличается от control. В отличие от соседнего графика, здесь все соглашения, и с инструментами доплаты, и без. Только основная модель (main), model и control — по «РезультатПроверки» (−100 = control). На графике только gap в п.п., по линии на филиал; в тултипе доли control и model и сам gap. Свод «(все)» не входит, недели без доли не рисуются.",
@@ -917,7 +979,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 147
+        "y": 157
       },
       "datasource": {
         "type": "mssql",
@@ -1121,5 +1183,5 @@
   "timezone": "browser",
   "title": "Мониторинг Querulus",
   "uid": "querulus_monitoring",
-  "version": 23
+  "version": 27
 }
