@@ -1,9 +1,10 @@
 """Запись датафреймов мониторинга в Motor.agrafana (MSSQL).
 
 При первом запуске ``ensure_monitoring_tables`` создаёт только таблицы
-(IF NOT EXISTS). БД Motor и schema agrafana уже существуют на контуре.
-Дальше только INSERT новых ключей (``write_append_guarded``).
-ALTER / DROP не делаем: недостающие колонки — вручную или пересоздать таблицу.
+и guard-индексы (IF NOT EXISTS). БД Motor и schema agrafana уже существуют
+на контуре. Дальше только INSERT новых ключей (``write_append_guarded``).
+ALTER / DROP таблиц и колонок не делаем: недостающие колонки — вручную
+или пересоздать таблицу.
 
 Таблицы:
   Querulus_errors, Querulus_DataDrift, Querulus_FinEffect.
@@ -21,6 +22,9 @@ from sqlalchemy.types import NVARCHAR
 from pipeline.config import SCHEMA, TABLE_DRIFT, TABLE_ERRORS, TABLE_FIN_EFFECT
 
 logger = logging.getLogger(__name__)
+
+# Guard-колонки с датой: SELECT существующих ключей сужаем диапазоном df.
+_GUARD_DATE_COLS = ("run_date", "date", "week_start")
 
 
 def get_engine(url: str) -> Engine:
@@ -136,6 +140,54 @@ BEGIN
     );
 END
 """,
+        f"""
+IF OBJECT_ID(N'[{s}].[{t_err}]', N'U') IS NOT NULL
+   AND NOT EXISTS (
+       SELECT 1 FROM sys.indexes
+       WHERE name = N'IX_{t_err}_run_date'
+         AND object_id = OBJECT_ID(N'[{s}].[{t_err}]')
+   )
+BEGIN
+    CREATE INDEX [IX_{t_err}_run_date]
+        ON [{s}].[{t_err}] ([run_date]);
+END
+""",
+        f"""
+IF OBJECT_ID(N'[{s}].[{t_drift}]', N'U') IS NOT NULL
+   AND NOT EXISTS (
+       SELECT 1 FROM sys.indexes
+       WHERE name = N'IX_{t_drift}_date_model_track'
+         AND object_id = OBJECT_ID(N'[{s}].[{t_drift}]')
+   )
+BEGIN
+    CREATE INDEX [IX_{t_drift}_date_model_track]
+        ON [{s}].[{t_drift}] ([date], [model_name], [track]);
+END
+""",
+        f"""
+IF OBJECT_ID(N'[{s}].[{t_fin}]', N'U') IS NOT NULL
+   AND NOT EXISTS (
+       SELECT 1 FROM sys.indexes
+       WHERE name = N'IX_{t_fin}_week_stem_slot'
+         AND object_id = OBJECT_ID(N'[{s}].[{t_fin}]')
+   )
+BEGIN
+    CREATE INDEX [IX_{t_fin}_week_stem_slot]
+        ON [{s}].[{t_fin}] ([week_start], [stem], [slot]);
+END
+""",
+        f"""
+IF OBJECT_ID(N'[{s}].[{t_fin}]', N'U') IS NOT NULL
+   AND NOT EXISTS (
+       SELECT 1 FROM sys.indexes
+       WHERE name = N'IX_{t_fin}_slot_filial_week'
+         AND object_id = OBJECT_ID(N'[{s}].[{t_fin}]')
+   )
+BEGIN
+    CREATE INDEX [IX_{t_fin}_slot_filial_week]
+        ON [{s}].[{t_fin}] ([slot], [filial], [week_start]);
+END
+""",
     ]
 
 
@@ -220,13 +272,46 @@ def write_append_guarded(
 
     # MSSQL игнорирует регистр имён, но рефлексия pd.read_sql_table — нет.
     cols = ", ".join(f"[{_quote_ident(c)}]" for c in guard_cols)
-    existing = pd.read_sql(
-        text(
-            f"SELECT {cols} FROM "
-            f"[{_quote_ident(schema)}].[{_quote_ident(table)}]"
+    where_sql = ""
+    date_params: dict[str, object] = {}
+    date_guard = next(
+        (
+            col
+            for col in guard_cols
+            if col in df.columns and col in _GUARD_DATE_COLS
         ),
-        con=engine,
+        None,
     )
+    if date_guard is not None:
+        dates = pd.to_datetime(df[date_guard], errors="coerce").dropna()
+        if not dates.empty:
+            min_date = dates.min().date()
+            max_date = dates.max().date()
+            qcol = _quote_ident(date_guard)
+            where_sql = (
+                f" WHERE [{qcol}] >= :min_date AND [{qcol}] <= :max_date"
+            )
+            date_params = {"min_date": min_date, "max_date": max_date}
+            logger.info(
+                "Guard select range || %s.%s || %s=%s..%s",
+                schema,
+                table,
+                date_guard,
+                min_date,
+                max_date,
+            )
+    select_sql = (
+        f"SELECT {cols} FROM "
+        f"[{_quote_ident(schema)}].[{_quote_ident(table)}]{where_sql}"
+    )
+    if date_params:
+        existing = pd.read_sql(
+            text(select_sql),
+            con=engine,
+            params=date_params,
+        )
+    else:
+        existing = pd.read_sql(text(select_sql), con=engine)
     if existing.empty:
         to_write = df
     else:
@@ -265,11 +350,9 @@ def write_replace_weeks(
 ) -> int:
     """Перезаписать недельные срезы по ключам (DELETE + INSERT).
 
-    Удаляются только (key_cols, week_col)-пары, которые есть в ``df``:
-    недели, отсутствующие в новом фрейме (например, failed-статус), не
-    трогаются. Нужен накопленным срезам финэффекта: новые убытки и
-    доплаты задним числом должны менять уже записанные прошлые недели,
-    чего guard-append не делает.
+    Только явный backfill по запросу: штатный пайплайн пишет append-guard и
+    прошлые недели финэффекта не пересчитывает. Удаляются только
+    (key_cols, week_col)-пары, которые есть в ``df``.
     """
     ensure_monitoring_tables(engine, schema=schema)
     table_cols = _require_existing_table(engine, schema, table)

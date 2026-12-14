@@ -88,6 +88,68 @@ class GuardedWriteTests(unittest.TestCase):
         frame = pd.DataFrame({"label": ["Соглашение"], "value": [1.0]})
         self.assertEqual(set(write_sql._mssql_dtypes(frame)), {"label"})
 
+    def test_guard_select_filters_by_date_range(self):
+        new = pd.DataFrame(
+            {
+                "week_start": [
+                    date(2026, 5, 10),
+                    date(2026, 5, 17),
+                ],
+                "stem": ["test", "test"],
+                "slot": ["main", "main"],
+                "filial": ["(все)", "(все)"],
+                "value": [1.0, 2.0],
+            }
+        )
+        guards = ["week_start", "stem", "slot", "filial"]
+        existing = pd.DataFrame(columns=guards)
+        engine = mock.Mock()
+        with (
+            mock.patch.object(write_sql, "ensure_monitoring_tables"),
+            mock.patch.object(
+                write_sql,
+                "_require_existing_table",
+                return_value=list(new.columns),
+            ),
+            mock.patch.object(pd, "read_sql", return_value=existing) as read,
+            mock.patch.object(pd.DataFrame, "to_sql", autospec=True),
+        ):
+            count = write_sql.write_append_guarded(
+                new,
+                engine=engine,
+                schema="agrafana",
+                table="metrics",
+                guard_cols=guards,
+            )
+        self.assertEqual(count, 2)
+        sql_text = str(read.call_args.args[0])
+        self.assertIn("WHERE [week_start] >= :min_date", sql_text)
+        self.assertIn("AND [week_start] <= :max_date", sql_text)
+        self.assertEqual(
+            read.call_args.kwargs["params"],
+            {
+                "min_date": date(2026, 5, 10),
+                "max_date": date(2026, 5, 17),
+            },
+        )
+
+    def test_ddl_includes_guarded_indexes(self):
+        statements = write_sql._ddl_statements("agrafana")
+        joined = "\n".join(statements)
+        self.assertEqual(len(statements), 7)
+        self.assertEqual(joined.count("CREATE TABLE"), 3)
+        self.assertEqual(joined.count("CREATE INDEX"), 4)
+        for name in (
+            "IX_Querulus_errors_run_date",
+            "IX_Querulus_DataDrift_date_model_track",
+            "IX_Querulus_FinEffect_week_stem_slot",
+            "IX_Querulus_FinEffect_slot_filial_week",
+        ):
+            self.assertIn(f"CREATE INDEX [{name}]", joined)
+            self.assertIn(f"WHERE name = N'{name}'", joined)
+        self.assertNotIn("DROP ", joined)
+        self.assertNotIn("ALTER ", joined)
+
 
 class ReplaceWeeksTests(unittest.TestCase):
     def test_deletes_only_present_weeks_then_inserts(self):

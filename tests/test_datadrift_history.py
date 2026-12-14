@@ -312,6 +312,118 @@ class ModelLaunchDatesTests(unittest.TestCase):
         )
         self.assertEqual(launch, {})
 
+    def test_known_launch_wins_only_when_not_later_than_logs(self):
+        raw = pd.DataFrame(
+            {
+                "process_id": [1],
+                "time_stamp": ["2026-04-10 10:00"],
+                "json_file": [
+                    json.dumps(
+                        {
+                            "main_response": {
+                                "usage_model": "m1",
+                                "df": {"output": [{"x": 1}]},
+                            }
+                        }
+                    )
+                ],
+            }
+        )
+        route_logs = self._route_logs(raw)
+        states = [{"slot": "main", "stem": "m1"}]
+        self.assertEqual(
+            _model_launch_dates(
+                route_logs,
+                states,
+                known_launch={"m1": date(2026, 4, 1)},
+            ),
+            {"m1": date(2026, 4, 1)},
+        )
+        self.assertEqual(
+            _model_launch_dates(
+                route_logs,
+                states,
+                known_launch={"m1": date(2026, 4, 20)},
+            ),
+            {"m1": date(2026, 4, 10)},
+        )
+
+
+class IncrementalWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.states = [{"stem": "m", "clf_name": "m_clf", "rg_name": "m_rg"}]
+
+    def test_route_fetch_since_full_history_for_new_model(self):
+        existing = {("2026-05-10", "m_clf", "input")}
+        self.assertIsNone(
+            datadrift._route_fetch_since(
+                {"track": "input"}, self.states, existing
+            )
+        )
+
+    def test_route_fetch_since_uses_earliest_last_date_minus_window(self):
+        existing = {
+            ("2026-05-10", "m_clf", "input"),
+            ("2026-05-05", "m_rg", "input"),
+            ("2026-01-01", "m_clf", "model_output"),
+            ("2026-01-01", "m_rg", "model_output"),
+        }
+        since = datadrift._route_fetch_since(
+            {"track": "input"}, self.states, existing
+        )
+        self.assertEqual(since, datetime(2026, 4, 22, 0, 0))
+
+    def test_existing_launch_dates_take_min_across_names_and_tracks(self):
+        existing = {
+            ("2026-05-10", "m_clf", "input"),
+            ("2026-04-01", "m_rg", "model_output"),
+            ("2026-01-01", "other", "input"),
+        }
+        self.assertEqual(
+            datadrift._existing_launch_dates(self.states, existing),
+            {"m": date(2026, 4, 1)},
+        )
+
+
+class QueryLogSinceTests(unittest.TestCase):
+    def test_since_is_bound_to_oracle_query(self):
+        from pipeline import db
+
+        frame = pd.DataFrame(
+            {
+                "PROCESS_ID": [1],
+                "TIME_STAMP": ["2026-05-10 10:00"],
+                "JSON_FILE": ["{}"],
+            }
+        )
+        since = datetime(2026, 4, 22, 0, 0)
+        with (
+            mock.patch.object(
+                db,
+                "get_uu_json_log_table",
+                return_value="rtdm.spr_uu_json_log",
+            ),
+            mock.patch.object(
+                db.pd, "read_sql_query", return_value=frame
+            ) as read,
+            mock.patch.object(db, "_read_lobs", side_effect=lambda df: df),
+        ):
+            out = db.query_spr_uu_json_log(
+                mock.sentinel.conn,
+                system_from="A",
+                system_to="B",
+                since=since,
+            )
+        query = read.call_args.args[0]
+        self.assertIn("AND time_stamp >= :since", query)
+        self.assertEqual(
+            read.call_args.kwargs["params"],
+            {"system_from": "A", "system_to": "B", "since": since},
+        )
+        self.assertEqual(
+            list(out.columns), ["process_id", "time_stamp", "json_file"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

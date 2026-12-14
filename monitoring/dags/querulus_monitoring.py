@@ -12,16 +12,16 @@ Synthetic: ``QUERULUS_USE_SYNTHETIC=1`` → local/synthetic/run_*.py
 
 Схема K8s-рана (каждая таска = отдельный pod, свой clone в /tmp):
 
-    prepare  →  errors
-             →  datadrift   →  is_monday_alert  →  alert_email
-             →  fin_effect
+    prepare → errors → datadrift → fin_effect → is_monday_alert → alert_email
 
   prepare          — clone + venv + test (ранний fail без записи в Motor)
   errors/…         — снова clone + venv + make <этап>
                      (диск между pod не шарится)
   is_monday_alert  — ShortCircuit на scheduler (без pod)
   alert_email      — clone + venv + make alert_email
-"""
+
+Стадии метрик идут последовательно, чтобы не нагружать OISUU/Oracle/Motor
+одновременно."""
 
 from __future__ import annotations
 
@@ -136,7 +136,6 @@ def _build_bash_dag():
             task_id="alert_email",
             bash_command=f"python {shlex.quote(f'{pipeline}/alert_email.py')}",
         )
-        metrics = [run_errors, run_datadrift, run_fin_effect]
         if use_synth and generate and synth_dir:
             # Сначала генерим фиктивные данные, потом считаем метрики
             generate_synthetic = BashOperator(
@@ -146,9 +145,15 @@ def _build_bash_dag():
                     f"--out {shlex.quote(synth_dir)}"
                 ),
             )
-            generate_synthetic >> metrics
-        # Три метрики параллельно → гейт понедельника → письмо
-        metrics >> is_monday_alert >> alert_email
+            generate_synthetic >> run_errors
+        # Метрики последовательно → гейт понедельника → письмо
+        (
+            run_errors
+            >> run_datadrift
+            >> run_fin_effect
+            >> is_monday_alert
+            >> alert_email
+        )
     return dag
 
 
@@ -368,8 +373,8 @@ echo "=== [{label}] DONE ==="
         dag_id=task_name,
         default_args=default_args,
         description=(
-            "Querulus monitoring: prepare → parallel metrics "
-            "(errors, datadrift, fin_effect) → (Mon) alert_email"
+            "Querulus monitoring: prepare → errors → datadrift → fin_effect "
+            "→ (Mon) alert_email"
         ),
         schedule=dag_schedule_interval,
         catchup=False,
@@ -399,7 +404,9 @@ echo "=== [{label}] DONE ==="
 
         (
             prepare
-            >> [errors, datadrift, fin_effect]
+            >> errors
+            >> datadrift
+            >> fin_effect
             >> is_monday_alert
             >> alert_email
         )

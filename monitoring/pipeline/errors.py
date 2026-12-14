@@ -1,9 +1,11 @@
 """Ошибки модели: OISUU MatemModelsLogs → Motor.agrafana.Querulus_errors.
 
 Поток:
-  1) SELECT из oisuu81_t_MatemModelsLogs (РезультатПроверки = -1) — с начала
-     истории ошибок модели в источнике (MIN(ДатаПроверки));
-     ``errors_lookback_days`` работает как перекрытие, если MIN узнать нельзя
+  1) SELECT из oisuu81_t_MatemModelsLogs (РезультатПроверки = -1)
+     инкрементально: с MAX(run_date) в Motor минус ``errors_lookback_days``
+     (перекрытие, guard не дублирует уже записанные дни); если Motor
+     пуста/недоступна —
+     с начала истории ошибок в источнике MIN(ДатаПроверки), иначе today−overlap
   2) нормализация колонок + fingerprint traceback
   3) дневная агрегация count по модели × fingerprint
   4) append в Motor (guard: run_date/stem/slot/model_version/error_fingerprint
@@ -171,12 +173,12 @@ def _resolve_since(
     overlap_days: int,
     today: date,
 ) -> date:
-    """Вся история ошибок; без MIN — последний день с перекрытием."""
+    """Since: last_run−overlap, иначе source_min или today−overlap."""
     overlap = timedelta(days=max(int(overlap_days), 0))
-    if source_min is not None:
-        return source_min
     if last_run is not None:
         return last_run - overlap
+    if source_min is not None:
+        return source_min
     return today - overlap
 
 
@@ -339,11 +341,23 @@ def main() -> int:
     )
     engine = get_engine(settings.grafana_sqlalchemy_url)
     today = datetime.now().date()
+    last_run = _last_stored_run_date(engine, settings)
+    source_min = (
+        None if last_run is not None else _source_min_check_date(settings)
+    )
     since = _resolve_since(
-        source_min=_source_min_check_date(settings),
-        last_run=_last_stored_run_date(engine, settings),
+        source_min=source_min,
+        last_run=last_run,
         overlap_days=settings.errors_lookback_days,
         today=today,
+    )
+    logger.info(
+        "errors window || since=%s || last_run=%s || overlap_days=%s "
+        "|| mode=%s",
+        since,
+        last_run,
+        settings.errors_lookback_days,
+        "incremental" if last_run is not None else "full_history",
     )
     raw = load_errors_frame(settings, since=since)
     daily = aggregate_errors(raw)

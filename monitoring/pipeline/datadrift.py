@@ -34,7 +34,7 @@ from typing import Any, Iterable
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
 
 _PIPELINE_ROOT = Path(__file__).resolve().parent
@@ -1253,15 +1253,43 @@ def _key_date(value: Any) -> str:
 
 
 def _existing_drift_keys(
-    engine: Engine, settings: Settings
+    engine: Engine,
+    settings: Settings,
+    *,
+    tracks: Iterable[str] | None = None,
+    model_names: Iterable[str] | None = None,
 ) -> set[tuple[str, str, str]]:
-    """Записанные ключи (date, model_name, track) Querulus_DataDrift."""
-    sql = text(
-        f"SELECT [date], [model_name], [track] "
+    """Записанные ключи (date, model_name, track) Querulus_DataDrift.
+
+    DISTINCT + опциональный фильтр по трекам/моделям, чтобы не тянуть
+    дубликаты фич и чужие строки.
+    """
+    where: list[str] = []
+    params: dict[str, Any] = {}
+    track_values = [str(t) for t in (tracks or ()) if str(t)]
+    if track_values:
+        where.append("[track] IN :tracks")
+        params["tracks"] = track_values
+    model_values = [str(m) for m in (model_names or ()) if str(m)]
+    if model_values:
+        where.append("[model_name] IN :model_names")
+        params["model_names"] = model_values
+    sql_str = (
+        f"SELECT DISTINCT [date], [model_name], [track] "
         f"FROM [{settings.schema}].[{settings.table_drift}]"
     )
+    if where:
+        sql_str += " WHERE " + " AND ".join(where)
+    sql = text(sql_str)
+    if track_values:
+        sql = sql.bindparams(bindparam("tracks", expanding=True))
+    if model_values:
+        sql = sql.bindparams(bindparam("model_names", expanding=True))
     try:
-        df = pd.read_sql(sql, con=engine)
+        if params:
+            df = pd.read_sql(sql, con=engine, params=params)
+        else:
+            df = pd.read_sql(sql, con=engine)
     except Exception as exc:  # noqa: BLE001 — таблицу создаёт ensure_monitoring_tables
         logger.warning("datadrift: существующие ключи недоступны (%s)", exc)
         return set()
@@ -1269,6 +1297,75 @@ def _existing_drift_keys(
         (_key_date(row["date"]), str(row["model_name"]), str(row["track"]))
         for _, row in df.iterrows()
     }
+
+
+def _date_from_key(value: str) -> date | None:
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def _route_fetch_since(
+    route: dict[str, Any],
+    states: list[dict[str, Any]],
+    existing: set[tuple[str, str, str]],
+    *,
+    window_days: int = _DRIFT_WINDOW_DAYS,
+) -> datetime | None:
+    """Начало окна Oracle для маршрута: min(last_date)−(window−1).
+
+    Если по маршруту нет ключей хотя бы одной ожидаемой модели (первый
+    прогон, новая модель, backfill) — None (полная история).
+    """
+    track = str(route.get("track") or route.get("kind") or "")
+    names = sorted(
+        (
+            {str(state.get("clf_name") or "") for state in states}
+            | {str(state.get("rg_name") or "") for state in states}
+        )
+        - {""}
+    )
+    if not names:
+        return None
+    last_dates: list[date] = []
+    for name in names:
+        dates = [
+            parsed
+            for key_date, model_name, key_track in existing
+            if key_track == track
+            and model_name == name
+            and (parsed := _date_from_key(key_date)) is not None
+        ]
+        if not dates:
+            return None
+        last_dates.append(max(dates))
+    earliest_last = min(last_dates)
+    since_date = earliest_last - timedelta(days=max(int(window_days), 1) - 1)
+    return datetime.combine(since_date, datetime.min.time())
+
+
+def _existing_launch_dates(
+    states: list[dict[str, Any]],
+    existing: set[tuple[str, str, str]],
+) -> dict[str, date]:
+    """Оценка launch по уже записанным ключам (для инкрементального окна)."""
+    launch: dict[str, date] = {}
+    for state in states:
+        stem = str(state["stem"])
+        names = {
+            str(state.get("clf_name") or ""),
+            str(state.get("rg_name") or ""),
+        } - {""}
+        dates = [
+            parsed
+            for key_date, model_name, _ in existing
+            if model_name in names
+            and (parsed := _date_from_key(key_date)) is not None
+        ]
+        if dates:
+            launch[stem] = min(dates)
+    return launch
 
 
 def _window_slices(
@@ -1317,12 +1414,16 @@ def _window_slices(
 def _model_launch_dates(
     route_logs: list[tuple[dict[str, Any], pd.DataFrame, pd.Series]],
     states: list[dict[str, Any]],
+    *,
+    known_launch: dict[str, date] | None = None,
 ) -> dict[str, date]:
     """Первый день работы модели — её появление в логах model_output.
 
     До этой даты модель в проде не работала, поэтому дрифт по обоим
     трекам (input и model_output) срезается. Если модели в логах нет,
     ключа нет: история не режется, main предупреждает.
+    В инкрементальном окне известный launch из Motor (known_launch)
+    остаётся приоритетнее первой даты урезанных логов.
     """
     launch: dict[str, date] = {}
     for route, raw, _ in route_logs:
@@ -1338,18 +1439,31 @@ def _model_launch_dates(
             if dates.empty:
                 continue
             first = min(dates)
-            launch[stem] = first
+            known = (known_launch or {}).get(stem)
+            if known is not None and known <= first:
+                launch[stem] = known
+                source = "existing_keys"
+            else:
+                launch[stem] = first
+                source = "logs"
             logger.info(
-                "datadrift launch || stem=%s || track=%s || first=%s",
+                "datadrift launch || stem=%s || track=%s || first=%s || "
+                "source=%s",
                 stem,
                 track,
-                first,
+                launch[stem],
+                source,
             )
     return launch
 
 
-def _fetch_route_logs(settings: Settings, route: dict) -> pd.DataFrame:
-    """Логи spr_uu_json_log одного маршрута (вся история по маршруту)."""
+def _fetch_route_logs(
+    settings: Settings,
+    route: dict,
+    *,
+    since: datetime | None = None,
+) -> pd.DataFrame:
+    """Логи spr_uu_json_log одного маршрута (окно since..today либо всё)."""
     track = str(route.get("track") or route.get("kind") or "")
     conn = connect_oracle(settings)
     try:
@@ -1357,14 +1471,16 @@ def _fetch_route_logs(settings: Settings, route: dict) -> pd.DataFrame:
             conn,
             system_from=str(route.get("system_from") or ""),
             system_to=str(route.get("system_to") or ""),
+            since=since,
         )
     finally:
         conn.close()
     logger.info(
-        "Oracle route || track=%s || %s → %s || shape=%s",
+        "Oracle route || track=%s || %s → %s || since=%s || shape=%s",
         track,
         route.get("system_from"),
         route.get("system_to"),
+        since.date().isoformat() if since is not None else "full",
         tuple(raw.shape),
     )
     if raw.empty:
@@ -1958,13 +2074,37 @@ def main() -> int:
 
     parts: list[pd.DataFrame] = []
     engine = get_engine(settings.grafana_sqlalchemy_url)
-    existing = _existing_drift_keys(engine, settings)
+    model_names = sorted(
+        {
+            str(name)
+            for state in states
+            for name in (state.get("clf_name"), state.get("rg_name"))
+            if name
+        }
+    )
+    tracks = [
+        str(route.get("track") or route.get("kind") or "") for route in routes
+    ]
+    existing = _existing_drift_keys(
+        engine,
+        settings,
+        tracks=tracks,
+        model_names=model_names,
+    )
+    known_launch = _existing_launch_dates(states, existing)
     today = datetime.now().date()
 
     route_logs: list[tuple[dict[str, Any], pd.DataFrame, pd.Series]] = []
     for route in routes:
         track = str(route.get("track") or route.get("kind") or "")
-        raw = _fetch_route_logs(settings, route)
+        since = _route_fetch_since(route, states, existing)
+        logger.info(
+            "datadrift route window || track=%s || mode=%s || since=%s",
+            track,
+            "full" if since is None else "incremental",
+            since.date().isoformat() if since is not None else "-",
+        )
+        raw = _fetch_route_logs(settings, route, since=since)
         if raw.empty:
             logger.warning("skip route || track=%s — no Oracle logs", track)
             continue
@@ -1977,7 +2117,11 @@ def main() -> int:
             continue
         route_logs.append((route, raw, dates))
 
-    launch_dates = _model_launch_dates(route_logs, states)
+    launch_dates = _model_launch_dates(
+        route_logs,
+        states,
+        known_launch=known_launch,
+    )
     missing_launch = [
         str(s["stem"]) for s in states if str(s["stem"]) not in launch_dates
     ]

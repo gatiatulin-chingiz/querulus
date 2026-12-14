@@ -29,6 +29,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sqlalchemy import text
 
 _PIPELINE_ROOT = Path(__file__).resolve().parent
 if str(_PIPELINE_ROOT) not in sys.path:
@@ -43,7 +44,7 @@ if _QUERULUS_SRC.is_dir() and str(_QUERULUS_SRC) not in sys.path:
 
 from pipeline.db import connect_oisuu  # noqa: E402
 from pipeline.settings import Settings, load_settings  # noqa: E402
-from pipeline.write_sql import get_engine, write_replace_weeks  # noqa: E402
+from pipeline.write_sql import get_engine, write_append_guarded  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger("fin_effect")
@@ -54,6 +55,42 @@ FIN_EFFECT_STEM = "prod"
 FIN_EFFECT_SLOT = "main"
 FIN_EFFECT_VITRINA = "[OISUU_report].[dbo].[ВитринаСутяжность]"
 FIN_EFFECT_RETRO_HIVE = "models.querulus_train_dataset"
+# Только колонки контракта/флагов путей: SELECT * по витрине не нужен.
+_VITRINA_COLUMNS = (
+    "Убыток",
+    "НомерИнцидент",
+    "Филиал",
+    "ДатаЗаявления",
+    "ТипОбъектаАвтотранспорт",
+    "ФормаВозмещения",
+    "УбытокСписан_НеПредоставлениеТСнаОсмотр",
+    "ВызовМодельСутяжность",
+    "Дата вызова модели сутяжности",
+    "РезультатПроверки",
+    "Сумма рекомендованная к доплате по модели",
+    "СуммаОсновногоДолгаЗаявлено",
+    "Иные затраты",
+    "СуммаКВыплате",
+    "ЕМР+20",
+    "ПереплатаЕМР+(безКВ)",
+    "СуммаПлатежа",
+    "СогласованнаяСуммаКВ",
+    "Выплата из лимитов директоров филиалов",
+    "Заключено соглашение",
+    "Выплата по модели",
+    "Выплата по модели в Инциденте",
+    "Претензия",
+    "Cумма выплаты по претензии",
+    "КолВоПретензий",
+    "ЕстьПретензияВИнциденте",
+    "Обращение к ФУ",
+    "Cумма выплат по ФУ",
+    "Обращение к суду",
+    "Cумма выплаты по суду",
+    "УбытокСтатус",
+    "ТипПретензии",
+    "ДополнительныеВыплатыЗаявлено_Иные затраты",
+)
 _RETRO_CONTRACT_COLUMNS = (
     "FILIAL",
     "TARGET_FREQ_AMOUNT",
@@ -150,6 +187,17 @@ class FinEffectJob:
     pilot_start: str | None = None
     as_of: str | None = None
     retro_as_of: str | None = None
+
+
+@dataclass(frozen=True)
+class FinEffectRunConfig:
+    """Параметры запуска из env (stem-ы, пилот, as_of)."""
+
+    stems: tuple[str, ...]
+    labels: tuple[str, ...]
+    pilot_start: str
+    as_of: str | None
+    retro_as_of: str | None
 
 
 @dataclass(frozen=True)
@@ -599,10 +647,89 @@ def _load_retro(settings: Settings) -> pd.DataFrame:
     return df
 
 
-def _load_monitoring_vitrina(settings: Settings) -> pd.DataFrame:
+def _pilot_start_default() -> str:
+    from querulus.fin_effect.monitoring_snapshots import PILOT_START_DEFAULT
+
+    return PILOT_START_DEFAULT
+
+
+def _read_run_config() -> FinEffectRunConfig:
+    """Env-параметры запуска (без чтения источников)."""
+    stems_raw = os.environ.get("FIN_EFFECT_STEMS", "").strip()
+    stems = (
+        tuple(s.strip() for s in stems_raw.split(",") if s.strip())
+        if stems_raw
+        else (FIN_EFFECT_STEM,)
+    )
+    labels_raw = os.environ.get("FIN_EFFECT_MODEL_LABELS", "").strip()
+    labels = (
+        tuple(x.strip() for x in labels_raw.split(",")) if labels_raw else ()
+    )
+    pilot_start = (
+        os.environ.get("FIN_EFFECT_PILOT_START") or _pilot_start_default()
+    )
+    return FinEffectRunConfig(
+        stems=stems,
+        labels=labels,
+        pilot_start=pilot_start,
+        as_of=os.environ.get("FIN_EFFECT_AS_OF") or None,
+        retro_as_of=os.environ.get("FIN_EFFECT_RETRO_AS_OF") or None,
+    )
+
+
+def _week_key(value: Any) -> str:
+    try:
+        return pd.Timestamp(value).date().isoformat()
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _existing_fin_weeks(
+    engine: Any, settings: Settings
+) -> set[tuple[str, str, str]]:
+    """Уже записанные (week_start, stem, slot) — frozen-недели не считаем."""
+    sql = text(
+        f"SELECT DISTINCT [week_start], [stem], [slot] "
+        f"FROM [{settings.schema}].[{settings.table_fin_effect}]"
+    )
+    try:
+        df = pd.read_sql(sql, con=engine)
+    except Exception as exc:  # noqa: BLE001 — таблицу создаёт ensure_monitoring_tables
+        logger.warning("fin_effect: существующие недели недоступны (%s)", exc)
+        return set()
+    if df.empty:
+        return set()
+    return {
+        (_week_key(row["week_start"]), str(row["stem"]), str(row["slot"]))
+        for _, row in df.iterrows()
+    }
+
+
+def _missing_week_ends(
+    *,
+    stem: str,
+    pilot_start: str,
+    as_of: str | None,
+    existing: set[tuple[str, str, str]],
+) -> list[pd.Timestamp]:
+    from querulus.fin_effect.monitoring_snapshots import weekly_week_ends
+
+    have = {
+        week
+        for week, row_stem, slot in existing
+        if row_stem == stem and slot == FIN_EFFECT_SLOT
+    }
+    target = weekly_week_ends(pilot_start=pilot_start, as_of=as_of)
+    return [week for week in target if week.date().isoformat() not in have]
+
+
+def _load_monitoring_vitrina(
+    settings: Settings, *, pilot_start: str | None = None
+) -> pd.DataFrame:
     """Витрина сутяжности из OISUU (не SPR-логи).
 
     FIN_EFFECT_MONITORING_PATH — csv/parquet для отладки.
+    SQL читает только колонки контракта и строки с ДатаЗаявления >= пилота.
     enrich_incident_path_flags добавляет флаги ФУ/суда на уровне инцидента.
     """
     if settings.fin_effect_monitoring_path:
@@ -614,10 +741,15 @@ def _load_monitoring_vitrina(settings: Settings) -> pd.DataFrame:
         )
         return df
 
-    sql = f"SELECT * FROM {FIN_EFFECT_VITRINA}"
+    start = pilot_start or _pilot_start_default()
+    columns = ", ".join(f"[{col}]" for col in _VITRINA_COLUMNS)
+    sql = (
+        f"SELECT {columns} FROM {FIN_EFFECT_VITRINA} "
+        f"WHERE [ДатаЗаявления] >= ?"
+    )
     conn = connect_oisuu(settings)
     try:
-        df = pd.read_sql(sql, conn)
+        df = pd.read_sql(sql, conn, params=[start])
     finally:
         conn.close()
     try:
@@ -629,60 +761,106 @@ def _load_monitoring_vitrina(settings: Settings) -> pd.DataFrame:
     except Exception as exc:  # noqa: BLE001 — на контуре без querulus src не валим весь шаг
         logger.warning("enrich_incident_path_flags skipped: %s", exc)
     logger.info(
-        "fin_effect monitoring ← OISUU %s || rows=%s",
+        "fin_effect monitoring ← OISUU %s || since=%s || rows=%s || shape=%s",
         FIN_EFFECT_VITRINA,
+        start,
         len(df),
+        tuple(df.shape),
     )
     return df
 
 
-def load_fin_effect_jobs(settings: Settings) -> list[FinEffectJob]:
+def load_fin_effect_jobs(
+    settings: Settings, *, config: FinEffectRunConfig | None = None
+) -> list[FinEffectJob]:
     """Собрать jobs: одна витрина × список stem (история смен main).
 
     Слот всегда main. По умолчанию используется FIN_EFFECT_STEM;
     опционально ``FIN_EFFECT_STEMS`` (csv) для истории смен.
     Retro: Hive train main (как datadrift) или ``FIN_EFFECT_RETRO_PATH``.
     """
-    monitoring = _load_monitoring_vitrina(settings)
+    if config is None:
+        config = _read_run_config()
+    monitoring = _load_monitoring_vitrina(
+        settings, pilot_start=config.pilot_start
+    )
     retro = _load_retro(settings)
-    stems_raw = os.environ.get("FIN_EFFECT_STEMS", "").strip()
-    if stems_raw:
-        stems = [s.strip() for s in stems_raw.split(",") if s.strip()]
-    else:
-        stems = [FIN_EFFECT_STEM]
-    labels_raw = os.environ.get("FIN_EFFECT_MODEL_LABELS", "").strip()
-    labels = [x.strip() for x in labels_raw.split(",")] if labels_raw else []
-    pilot_start = os.environ.get("FIN_EFFECT_PILOT_START") or None
-    as_of = os.environ.get("FIN_EFFECT_AS_OF") or None
-    retro_as_of = os.environ.get("FIN_EFFECT_RETRO_AS_OF") or None
     jobs: list[FinEffectJob] = []
-    for i, stem in enumerate(stems):
-        label = labels[i] if i < len(labels) and labels[i] else stem
+    for i, stem in enumerate(config.stems):
+        label = (
+            config.labels[i]
+            if i < len(config.labels) and config.labels[i]
+            else stem
+        )
         jobs.append(
             FinEffectJob(
                 monitoring_df=monitoring.copy(),
                 retro_df=retro.copy(),
                 stem=stem,
                 model_label=label,
-                pilot_start=pilot_start,
-                as_of=as_of,
-                retro_as_of=retro_as_of,
+                pilot_start=config.pilot_start,
+                as_of=config.as_of,
+                retro_as_of=config.retro_as_of,
             )
         )
     return jobs
 
 
 def main() -> int:
-    """Точка входа: extract → weekly snapshots → wide append в Motor."""
+    """Точка входа: новые недели → wide append в Motor (frozen не трогаем)."""
     settings = load_settings()
     logger.info(
         "fin_effect ← OISUU vittrina + Hive/file retro → %s.%s",
         settings.schema,
         settings.table_fin_effect,
     )
-    jobs = load_fin_effect_jobs(settings)
-    results = [compute_fin_effect_weekly(job) for job in jobs]
-    frames = [build_wide_frame(res) for res in results]
+    config = _read_run_config()
+    engine = get_engine(settings.grafana_sqlalchemy_url)
+    existing = _existing_fin_weeks(engine, settings)
+    missing_by_stem = {
+        stem: _missing_week_ends(
+            stem=stem,
+            pilot_start=config.pilot_start,
+            as_of=config.as_of,
+            existing=existing,
+        )
+        for stem in config.stems
+    }
+    if not any(missing_by_stem.values()):
+        logger.info(
+            "fin_effect no new weeks || stems=%s || pilot_start=%s "
+            "|| as_of=%s",
+            list(config.stems),
+            config.pilot_start,
+            config.as_of,
+        )
+        return 0
+
+    jobs = load_fin_effect_jobs(settings, config=config)
+    frames: list[pd.DataFrame] = []
+    for job in jobs:
+        missing = missing_by_stem.get(job.stem)
+        if missing is None:
+            missing = _missing_week_ends(
+                stem=job.stem,
+                pilot_start=job.pilot_start or config.pilot_start,
+                as_of=job.as_of,
+                existing=existing,
+            )
+        if not missing:
+            logger.info(
+                "fin_effect skip frozen || stem=%s || no new weeks", job.stem
+            )
+            continue
+        logger.info(
+            "fin_effect missing weeks || stem=%s || n=%s || %s → %s",
+            job.stem,
+            len(missing),
+            missing[0].date().isoformat(),
+            missing[-1].date().isoformat(),
+        )
+        result = compute_fin_effect_weekly(job, week_ends=missing)
+        frames.append(build_wide_frame(result))
     wide = (
         pd.concat(frames, ignore_index=True)
         if frames
@@ -692,16 +870,14 @@ def main() -> int:
     if wide.empty:
         raise RuntimeError("Empty fin_effect wide report: no ok weekly rows")
 
-    engine = get_engine(settings.grafana_sqlalchemy_url)
-    # Накопленные недельные срезы пересчитываются: новые убытки/доплаты
-    # задним числом должны менять уже записанные прошлые недели.
-    n = write_replace_weeks(
+    # Записанные недели заморожены: добавляем только новые ключи guard.
+    # Новая доплата/убыток в прошлом не меняет прошлые недели.
+    n = write_append_guarded(
         wide,
         engine=engine,
         table=settings.table_fin_effect,
         schema=settings.schema,
-        key_cols=["stem", "slot"],
-        week_col="week_start",
+        guard_cols=["week_start", "stem", "slot", "filial"],
     )
     formula = str(wide["formula_version"].iloc[0])
     n_all = int((wide["filial"] == FILIAL_ALL).sum())

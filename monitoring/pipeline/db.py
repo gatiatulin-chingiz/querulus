@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from typing import Any
 
 import pandas as pd
@@ -165,9 +166,11 @@ def query_spr_uu_json_log(
     *,
     system_from: str | None = None,
     system_to: str | None = None,
+    since: datetime | None = None,
 ) -> pd.DataFrame:
     """SELECT из spr_uu_json_log по маршруту (system_from / system_to).
 
+    ``since`` — нижняя граница ``time_stamp`` (для инкрементального чтения).
     Oracle binds (:name); UPPER-колонки приводим к lower.
     """
     query = f"""
@@ -182,6 +185,9 @@ def query_spr_uu_json_log(
     if system_to is not None:
         query += "\n          AND system_to = :system_to"
         params["system_to"] = system_to
+    if since is not None:
+        query += "\n          AND time_stamp >= :since"
+        params["since"] = since
     query += "\n        ORDER BY process_id DESC"
     df = pd.read_sql_query(query, conn, params=params)
     df.columns = [str(c).lower() for c in df.columns]

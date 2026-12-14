@@ -1,4 +1,5 @@
-"""Errors: вся история без Airflow Variables — since выводится из источника/таблицы."""
+"""Errors: since выводится из Motor/source (инкрементально)."""
+
 from __future__ import annotations
 
 import sys
@@ -20,10 +21,19 @@ TODAY = date(2026, 12, 2)
 
 
 class ResolveSinceTests(unittest.TestCase):
-    def test_source_min_wins_over_everything(self):
+    def test_last_run_wins_over_source_min(self):
         since = _resolve_since(
             source_min=date(2024, 5, 1),
             last_run=date(2026, 11, 30),
+            overlap_days=14,
+            today=TODAY,
+        )
+        self.assertEqual(since, date(2026, 11, 16))
+
+    def test_source_min_used_without_stored_rows(self):
+        since = _resolve_since(
+            source_min=date(2024, 5, 1),
+            last_run=None,
             overlap_days=14,
             today=TODAY,
         )

@@ -189,12 +189,17 @@ class CompletedDaysTests(unittest.TestCase):
         )
         engine = mock.sentinel.engine
         cases = [
-            (source_min, last_run, source_min),
+            (
+                source_min,
+                last_run,
+                last_run - timedelta(days=DEFAULT_ERRORS_LOOKBACK_DAYS),
+            ),
             (
                 None,
                 last_run,
                 last_run - timedelta(days=DEFAULT_ERRORS_LOOKBACK_DAYS),
             ),
+            (source_min, None, source_min),
             (
                 None,
                 None,

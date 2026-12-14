@@ -449,27 +449,43 @@ class WeeklyFinEffectTests(unittest.TestCase):
             },
         )
 
-    def test_all_small_main_never_calls_database(self):
+    def test_all_small_main_never_writes(self):
         settings = types.SimpleNamespace(
             schema="agrafana",
             table_fin_effect="test",
             grafana_sqlalchemy_url="unused",
         )
+        config = pipeline.FinEffectRunConfig(
+            stems=("test",),
+            labels=(),
+            pilot_start="2026-04-20",
+            as_of="2026-05-10",
+            retro_as_of=None,
+        )
+        engine = mock.sentinel.engine
         with (
             mock.patch.object(
                 pipeline, "load_settings", return_value=settings
+            ),
+            mock.patch.object(
+                pipeline, "_read_run_config", return_value=config
             ),
             mock.patch.object(
                 pipeline,
                 "load_fin_effect_jobs",
                 return_value=[_job(as_of="2026-05-10")],
             ),
-            mock.patch.object(pipeline, "get_engine") as engine,
-            mock.patch.object(pipeline, "write_replace_weeks") as write,
+            mock.patch.object(
+                pipeline, "get_engine", return_value=engine
+            ) as get_engine,
+            mock.patch.object(
+                pipeline, "_existing_fin_weeks", return_value=set()
+            ),
+            mock.patch.object(pipeline, "write_append_guarded") as write,
             self.assertRaisesRegex(RuntimeError, "no ok rows"),
         ):
             pipeline.main()
-        engine.assert_not_called()
+        get_engine.assert_called_once_with("unused")
         write.assert_not_called()
 
     def test_build_wide_rejects_unsuccessful_financial_placeholders(self):
@@ -502,10 +518,21 @@ class WeeklyFinEffectTests(unittest.TestCase):
             table_fin_effect="test",
             grafana_sqlalchemy_url="unused",
         )
+        config = pipeline.FinEffectRunConfig(
+            stems=("test",),
+            labels=(),
+            pilot_start="2026-04-20",
+            as_of="2026-05-10",
+            retro_as_of=None,
+        )
+        engine = mock.sentinel.engine
         real_compute = pipeline.compute_fin_effect_weekly
         with (
             mock.patch.object(
                 pipeline, "load_settings", return_value=settings
+            ),
+            mock.patch.object(
+                pipeline, "_read_run_config", return_value=config
             ),
             mock.patch.object(
                 pipeline, "load_fin_effect_jobs", return_value=[job]
@@ -513,22 +540,28 @@ class WeeklyFinEffectTests(unittest.TestCase):
             mock.patch.object(
                 pipeline,
                 "compute_fin_effect_weekly",
-                side_effect=lambda job: real_compute(job, min_rows=1),
+                side_effect=lambda job, **kwargs: real_compute(
+                    job, min_rows=1, **kwargs
+                ),
             ),
-            mock.patch.object(pipeline, "get_engine") as engine,
+            mock.patch.object(
+                pipeline, "get_engine", return_value=engine
+            ) as get_engine,
+            mock.patch.object(
+                pipeline, "_existing_fin_weeks", return_value=set()
+            ),
             mock.patch.object(pipeline, "connect_oisuu") as connect,
             mock.patch.object(
-                pipeline, "write_replace_weeks", return_value=6
+                pipeline, "write_append_guarded", return_value=6
             ) as write,
         ):
             with self.assertRaisesRegex(RuntimeError, "no ok rows"):
                 pipeline.main()
-            engine.assert_not_called()
             connect.assert_not_called()
             write.assert_not_called()
             jobs.return_value = [replace(job, retro_df=_retro())]
             self.assertEqual(pipeline.main(), 0)
-        engine.assert_called_once()
+        self.assertEqual(get_engine.call_count, 2)
         connect.assert_not_called()
         write.assert_called_once()
         wide = write.call_args.args[0]
@@ -540,8 +573,168 @@ class WeeklyFinEffectTests(unittest.TestCase):
             .notna()
             .all()
         )
-        self.assertEqual(write.call_args.kwargs["key_cols"], ["stem", "slot"])
-        self.assertEqual(write.call_args.kwargs["week_col"], "week_start")
+        self.assertEqual(
+            write.call_args.kwargs,
+            {
+                "engine": engine,
+                "table": settings.table_fin_effect,
+                "schema": settings.schema,
+                "guard_cols": ["week_start", "stem", "slot", "filial"],
+            },
+        )
+
+    def test_frozen_weeks_skip_load_and_write(self):
+        settings = types.SimpleNamespace(
+            schema="agrafana",
+            table_fin_effect="test",
+            grafana_sqlalchemy_url="unused",
+        )
+        config = pipeline.FinEffectRunConfig(
+            stems=("test",),
+            labels=(),
+            pilot_start="2026-04-20",
+            as_of="2026-05-10",
+            retro_as_of=None,
+        )
+        existing = {
+            ("2026-04-26", "test", "main"),
+            ("2026-05-03", "test", "main"),
+            ("2026-05-10", "test", "main"),
+        }
+        with (
+            mock.patch.object(
+                pipeline, "load_settings", return_value=settings
+            ),
+            mock.patch.object(
+                pipeline, "_read_run_config", return_value=config
+            ),
+            mock.patch.object(
+                pipeline, "get_engine", return_value=mock.sentinel.engine
+            ),
+            mock.patch.object(
+                pipeline, "_existing_fin_weeks", return_value=existing
+            ),
+            mock.patch.object(pipeline, "load_fin_effect_jobs") as jobs,
+            mock.patch.object(pipeline, "write_append_guarded") as write,
+        ):
+            self.assertEqual(pipeline.main(), 0)
+        jobs.assert_not_called()
+        write.assert_not_called()
+
+    def test_only_missing_weeks_computed_and_appended(self):
+        settings = types.SimpleNamespace(
+            schema="agrafana",
+            table_fin_effect="test",
+            grafana_sqlalchemy_url="unused",
+        )
+        config = pipeline.FinEffectRunConfig(
+            stems=("test",),
+            labels=(),
+            pilot_start="2026-04-20",
+            as_of="2026-05-10",
+            retro_as_of=None,
+        )
+        existing = {("2026-04-26", "test", "main")}
+        engine = mock.sentinel.engine
+        real_compute = pipeline.compute_fin_effect_weekly
+        computed_weeks = []
+
+        def compute(job, **kwargs):
+            computed_weeks.append(kwargs.get("week_ends"))
+            return real_compute(job, min_rows=1, **kwargs)
+
+        with (
+            mock.patch.object(
+                pipeline, "load_settings", return_value=settings
+            ),
+            mock.patch.object(
+                pipeline, "_read_run_config", return_value=config
+            ),
+            mock.patch.object(pipeline, "get_engine", return_value=engine),
+            mock.patch.object(
+                pipeline, "_existing_fin_weeks", return_value=existing
+            ),
+            mock.patch.object(
+                pipeline,
+                "load_fin_effect_jobs",
+                return_value=[_job(as_of="2026-05-10")],
+            ),
+            mock.patch.object(
+                pipeline, "compute_fin_effect_weekly", side_effect=compute
+            ),
+            mock.patch.object(
+                pipeline, "write_append_guarded", return_value=4
+            ) as write,
+        ):
+            self.assertEqual(pipeline.main(), 0)
+        self.assertEqual(
+            computed_weeks,
+            [
+                [
+                    pd.Timestamp("2026-05-03"),
+                    pd.Timestamp("2026-05-10"),
+                ]
+            ],
+        )
+        wide = write.call_args.args[0]
+        self.assertEqual(
+            set(wide["week_start"]),
+            {
+                pd.Timestamp("2026-05-03").date(),
+                pd.Timestamp("2026-05-10").date(),
+            },
+        )
+        self.assertEqual(
+            write.call_args.kwargs["guard_cols"],
+            ["week_start", "stem", "slot", "filial"],
+        )
+
+    def test_vitrina_read_projects_columns_and_filters_pilot_start(self):
+        settings = types.SimpleNamespace(fin_effect_monitoring_path="")
+        conn = mock.Mock()
+        frame = pd.DataFrame(columns=["ДатаЗаявления"])
+        with (
+            mock.patch.object(pipeline, "connect_oisuu", return_value=conn),
+            mock.patch.object(
+                pipeline.pd, "read_sql", return_value=frame
+            ) as read,
+        ):
+            out = pipeline._load_monitoring_vitrina(
+                settings, pilot_start="2026-04-20"
+            )
+        self.assertIsInstance(out, pd.DataFrame)
+        self.assertIn("ДатаЗаявления", out.columns)
+        conn.close.assert_called_once()
+        sql, con = read.call_args.args
+        self.assertIs(con, conn)
+        self.assertEqual(read.call_args.kwargs["params"], ["2026-04-20"])
+        self.assertNotIn("SELECT *", sql)
+        self.assertIn("FROM [OISUU_report].[dbo].[ВитринаСутяжность]", sql)
+        self.assertIn("WHERE [ДатаЗаявления] >= ?", sql)
+        for column in pipeline._VITRINA_COLUMNS:
+            self.assertIn(f"[{column}]", sql)
+
+    def test_week_ends_subset_limits_series(self):
+        ends = snapshots.weekly_week_ends(
+            pilot_start="2026-04-20", as_of="2026-05-10"
+        )
+        self.assertEqual(
+            [value.date().isoformat() for value in ends],
+            ["2026-04-26", "2026-05-03", "2026-05-10"],
+        )
+        with self.assertLogs(snapshots.__name__, level="INFO") as logs:
+            series = snapshots.run_weekly_monitoring_series(
+                _monitoring(),
+                _retro(),
+                pilot_start="2026-04-20",
+                as_of="2026-05-10",
+                min_rows=1,
+                week_ends=["2026-05-10"],
+            )
+        self.assertEqual(series.weekly["week_end"].tolist(), ["2026-05-10"])
+        text = "\n".join(logs.output)
+        self.assertEqual(text.count("weekly start"), 1)
+        self.assertEqual(text.count("weekly done"), 1)
 
     def test_locale_money_is_summed_before_collapse_without_normalizing_flags(
         self,

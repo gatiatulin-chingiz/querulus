@@ -9,7 +9,7 @@ from html import escape
 from itertools import pairwise
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import Any, Iterable
 
 import numpy as np
 import pandas as pd
@@ -368,6 +368,21 @@ def _week_ends(
         if not uniq or uniq[-1] != value:
             uniq.append(value)
     return uniq
+
+
+def weekly_week_ends(
+    *,
+    pilot_start: str | pd.Timestamp,
+    as_of: str | pd.Timestamp | None = None,
+    freq: str = "W-SUN",
+) -> list[pd.Timestamp]:
+    """Недельные срезы pilot_start … as_of (по умолчанию сегодня)."""
+    as_of_ts = (
+        pd.Timestamp(as_of).normalize()
+        if as_of is not None
+        else pd.Timestamp.today().normalize()
+    )
+    return _week_ends(pilot_start=pilot_start, as_of=as_of_ts, freq=freq)
 
 
 def filter_monitoring_by_application_date(
@@ -769,18 +784,23 @@ def run_weekly_monitoring_series(
     bootstrap_n_jobs: int | None = 1,
     freq: str = "W-SUN",
     min_rows: int = 50,
+    week_ends: Iterable[str | pd.Timestamp] | None = None,
 ) -> WeeklySeriesResult:
     """Кумулятивные срезы по week_end: заявления ≤ week_end, t_calc=week_end.
 
     Платежи — из текущей витрины (не архив на ту дату). Bootstrap по умолчанию
     выключен для скорости; CI в ряду будут пустыми, пока iterations>0.
+    ``week_ends`` — явный поднабор недель (например, только отсутствующие в
+    Motor); по умолчанию весь ряд pilot_start … as_of.
     """
-    as_of_ts = (
-        pd.Timestamp(as_of).normalize()
-        if as_of is not None
-        else pd.Timestamp.today().normalize()
-    )
-    ends = _week_ends(pilot_start=pilot_start, as_of=as_of_ts, freq=freq)
+    if week_ends is None:
+        ends = weekly_week_ends(
+            pilot_start=pilot_start,
+            as_of=as_of,
+            freq=freq,
+        )
+    else:
+        ends = sorted({pd.Timestamp(value).normalize() for value in week_ends})
     weekly_rows: list[dict[str, Any]] = []
     contrib_by_week: dict[str, pd.DataFrame] = {}
     loss_sets: dict[str, set[Any]] = {}
@@ -1660,4 +1680,5 @@ __all__ = [
     "run_weekly_monitoring_series",
     "save_weekly_outputs",
     "snapshot_row_from_result",
+    "weekly_week_ends",
 ]
