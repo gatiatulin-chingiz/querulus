@@ -20,8 +20,6 @@ import os
 
 from querulus.fin_effect.excel_explore import (
     ALLOWED_REFUND_FORM_NEEDLES,
-    INCIDENT_COURT_COL,
-    INCIDENT_FU_COL,
     INCIDENT_PSR_COURT_COL,
     INCIDENT_PSR_FU_COL,
     INCIDENT_PSR_PRETENSION_COL,
@@ -76,20 +74,8 @@ MAX_FLAG_COLUMNS = (
     "Был ли учет соглашения",
     "ВызовМодельСогласен",
     "Учет соглашения",
-    "Выплата по модели",
-    "Выплата по модели в Инциденте",
-    "Претензия",
-    "ЕстьПретензияВИнциденте",
-    "ЕстьПретензия",
-    "Обращение к ФУ",
-    "ОбращениеКФУ",
-    "Обращение к суду",
-    "ОбращениеКСуду",
-    "Обращение в суд",
     "УбытокСписан_НеПредоставлениеТСнаОсмотр",
     "Убыток списан (непредоставление ТС на осмотр)",
-    "ДополнительныеВыплатыЗаявлено_Иные затраты",
-    "Дополнительные выплаты заявлено: иные затраты",
 )
 LAST_APPLICATION_AMOUNT_COLUMNS = (
     "СуммаРемонтаБезУчётаИзноса",
@@ -1737,8 +1723,10 @@ def _prepare_monitoring_contract(
             "инцидентов; "
             "входит в Yult и вычитается из прогнозного хвоста."
         )
-    # Доли путей: претензия считается по сумме выплаты, а не по флагам
-    # «Претензия» / «ЕстьПретензияВИнциденте».
+    # Пути считаются только по суммам ПСР инцидента: претензия — по сумме
+    # выплаты по претензии, ФУ и суд — по суммам взыскания. Бинарные флаги
+    # витрины («Претензия», «КолВоПретензий», «Обращение к ФУ», «Обращение к
+    # суду») в расчёт не берутся.
     work["_path_pretension"] = work["_psr_pretension"].gt(0)
     n_pret_claims = int(work["_n_pretensions"].sum())
     if n_pret_claims:
@@ -1747,16 +1735,8 @@ def _prepare_monitoring_contract(
             f"на {int(work['_path_pretension'].sum())} инцидентах, "
             f"Σ {work['_psr_pretension'].sum():,.2f}."
         )
-    if INCIDENT_FU_COL in work.columns:
-        work["_path_fu"] = _to_numeric(work[INCIDENT_FU_COL]).fillna(0).gt(0)
-    else:
-        work["_path_fu"] = work["_psr_fu"].gt(0)
-    if INCIDENT_COURT_COL in work.columns:
-        work["_path_court"] = (
-            _to_numeric(work[INCIDENT_COURT_COL]).fillna(0).gt(0)
-        )
-    else:
-        work["_path_court"] = work["_psr_court"].gt(0)
+    work["_path_fu"] = work["_psr_fu"].gt(0)
+    work["_path_court"] = work["_psr_court"].gt(0)
 
     call_dates = pd.to_datetime(work[call_date_col], errors="coerce")
     application_dates = pd.to_datetime(work[application_col], errors="coerce")

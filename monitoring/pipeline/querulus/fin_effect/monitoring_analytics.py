@@ -8,8 +8,7 @@ import numpy as np
 import pandas as pd
 
 from querulus.fin_effect.excel_explore import (
-    INCIDENT_COURT_COL,
-    INCIDENT_FU_COL,
+    INCIDENT_PSR_FU_COL,
     PRIMARY_LOSS_COLUMN,
     FilialScope,
     _to_numeric,
@@ -218,6 +217,22 @@ def pretension_mask(df: pd.DataFrame) -> pd.Series:
     return _to_numeric(df[col]).fillna(0.0).gt(0.0)
 
 
+def fu_mask(df: pd.DataFrame) -> pd.Series:
+    """Стадия ФУ — только по Σ сумме взыскания инцидента."""
+    col = resolve_column(df, "psr_fu")
+    if col is None:
+        return pd.Series(False, index=df.index)
+    return _to_numeric(df[col]).fillna(0.0).gt(0.0)
+
+
+def court_mask(df: pd.DataFrame) -> pd.Series:
+    """Стадия суда — только по Σ сумме взыскания инцидента."""
+    col = resolve_column(df, "psr_court")
+    if col is None:
+        return pd.Series(False, index=df.index)
+    return _to_numeric(df[col]).fillna(0.0).gt(0.0)
+
+
 def _share_row(
     mask: pd.Series,
     *,
@@ -255,15 +270,12 @@ def path_share_table(
     lift_from: str | None = None,
     lift_to: str | None = None,
 ) -> pd.DataFrame:
-    if (
-        INCIDENT_FU_COL not in df.columns
-        or INCIDENT_COURT_COL not in df.columns
-    ):
+    if INCIDENT_PSR_FU_COL not in df.columns:
         df = enrich_incident_path_flags(df)
     agr = agreement_mask(df)
     pret = pretension_mask(df)
-    fu = _as_bool01(df[INCIDENT_FU_COL]).astype(bool)
-    court = _as_bool01(df[INCIDENT_COURT_COL]).astype(bool)
+    fu = fu_mask(df)
+    court = court_mask(df)
 
     rows: list[dict[str, Any]] = []
     by_label: dict[str, dict[str, Any]] = {}
@@ -467,10 +479,7 @@ def filial_path_shares(
     filial_scope: FilialScope = "pilot",
     variant: int = 1,
 ) -> pd.DataFrame:
-    if (
-        INCIDENT_FU_COL not in df.columns
-        or INCIDENT_COURT_COL not in df.columns
-    ):
+    if INCIDENT_PSR_FU_COL not in df.columns:
         df = enrich_incident_path_flags(df)
     filial_col = resolve_column(df, "filial")
     if filial_col is None:
@@ -478,8 +487,8 @@ def filial_path_shares(
     base = analytics_base_mask(df, filial_scope=filial_scope)
     agr = agreement_mask(df)
     pret = pretension_mask(df)
-    fu = _as_bool01(df[INCIDENT_FU_COL]).astype(bool)
-    court = _as_bool01(df[INCIDENT_COURT_COL]).astype(bool)
+    fu = fu_mask(df)
+    court = court_mask(df)
     rows: list[dict[str, Any]] = []
     for filial, idx in (
         df.loc[base].groupby(filial_col, dropna=False).groups.items()

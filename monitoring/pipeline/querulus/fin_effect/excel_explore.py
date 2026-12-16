@@ -124,14 +124,6 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
         "Вызов модели сутяжности",
         "ВызовМодель",
     ),
-    "pretension": (
-        "ЕстьПретензияВИнциденте",
-        "ЕстьПретензия",
-        "Есть претензия",
-        "Претензия",
-        "КолВоПретензий",
-        "Кол-во претензий",
-    ),
     "psr_pretension": (
         "СуммаВыплатыПоПретензииВИнциденте",
         "_psr_pretension",
@@ -139,23 +131,19 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
         "Сумма выплаты по претензии",
         "TARGET_FREQ_PRET_AMOUNT",
     ),
-    "fu_flag": (
-        "Обращение к ФУ",
-        "ОбращениеКФУ",
-        "Обращение к фу",
+    "psr_fu": (
+        "СуммаВыплатыПоФУВИнциденте",
+        "_psr_fu",
+        "Cумма выплат по ФУ",
+        "Сумма выплат по ФУ",
+        "Сумма_взыскано_по_ФУ",
     ),
-    "court_flag": (
-        "Обращение к суду",
-        "ОбращениеКСуду",
-        "Обращение в суд",
-    ),
-    "fu_incident": (
-        "ЕстьОбращениеКФУВИнциденте",
-        "Обращение к ФУ в инциденте",
-    ),
-    "court_incident": (
-        "ЕстьОбращениеКСудуВИнциденте",
-        "Обращение к суду в инциденте",
+    "psr_court": (
+        "СуммаВыплатыПоСудуВИнциденте",
+        "_psr_court",
+        "Cумма выплаты по суду",
+        "Сумма выплаты по суду",
+        "Суммы_взыскано_по_иску",
     ),
     "application_date": (
         "ДатаЗаявления",
@@ -176,8 +164,6 @@ ALLOWED_REFUND_FORM_NEEDLES = ("денежн", "ремонт", "соглашен
 
 # MSSQL-витрина = 1:1 копия Excel-отчёта.
 VITRINA_TABLE_DEFAULT = "[OISUU_report].[dbo].[ВитринаСутяжность]"
-INCIDENT_FU_COL = "ЕстьОбращениеКФУВИнциденте"
-INCIDENT_COURT_COL = "ЕстьОбращениеКСудуВИнциденте"
 # Σ выплат ПСР по всем строкам инцидента (до схлопывания убытков)
 INCIDENT_PSR_PRETENSION_COL = "СуммаВыплатыПоПретензииВИнциденте"
 INCIDENT_PSR_FU_COL = "СуммаВыплатыПоФУВИнциденте"
@@ -272,22 +258,18 @@ def load_vitrina_mssql(
 
 
 def enrich_incident_path_flags(df: pd.DataFrame) -> pd.DataFrame:
-    """Агрегировать ФУ/суд и суммы ПСР на инцидент для каждой строки.
+    """Агрегировать суммы ПСР на инцидент для каждой строки.
 
-    Флаги ``ЕстьОбращениеКФУВИнциденте`` / ``ЕстьОбращениеКСудуВИнциденте`` =
-    max по убыткам. Суммы претензия/ФУ/суд — Σ по всем строкам инцидента
-    (на «первичных» строках сами суммы обычно 0, а факт выплат на других
-    убытках того же инцидента). Статус убытка — не фильтр: убыток без
-    первичной строки остаётся в расчёте.
+    Суммы претензия/ФУ/суд — Σ по всем строкам инцидента (на «первичных»
+    строках сами суммы обычно 0, а факт выплат на других убытках того же
+    инцидента). Статус убытка — не фильтр: убыток без первичной строки
+    остаётся в расчёте. Бинарные флаги путей («Претензия», «Обращение к ФУ»,
+    «Обращение к суду») в расчёт не берутся.
     """
     out = df.copy()
     inc_col = resolve_column(out, "incident")
-    fu_col = resolve_column(out, "fu_flag")
-    court_col = resolve_column(out, "court_flag")
 
     if inc_col is None:
-        out[INCIDENT_FU_COL] = 0
-        out[INCIDENT_COURT_COL] = 0
         out[INCIDENT_PSR_PRETENSION_COL] = 0.0
         out[INCIDENT_PSR_FU_COL] = 0.0
         out[INCIDENT_PSR_COURT_COL] = 0.0
@@ -295,17 +277,6 @@ def enrich_incident_path_flags(df: pd.DataFrame) -> pd.DataFrame:
         return out
 
     keys = out[inc_col]
-    if fu_col is not None:
-        fu01 = _to_numeric(out[fu_col]).fillna(0).gt(0).astype(int)
-        out[INCIDENT_FU_COL] = fu01.groupby(keys).transform("max")
-    else:
-        out[INCIDENT_FU_COL] = 0
-
-    if court_col is not None:
-        court01 = _to_numeric(out[court_col]).fillna(0).gt(0).astype(int)
-        out[INCIDENT_COURT_COL] = court01.groupby(keys).transform("max")
-    else:
-        out[INCIDENT_COURT_COL] = 0
 
     def _first_amount_col(*names: str) -> str | None:
         for name in names:

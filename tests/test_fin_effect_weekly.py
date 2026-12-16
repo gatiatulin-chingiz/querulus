@@ -805,8 +805,7 @@ class WeeklyFinEffectTests(unittest.TestCase):
                     model["СуммаПСРВИнциденте"], 3000
                 )  # max, not sum
                 self.assertEqual(model["_paid_to_date"], 3000)
-                # Флаги схлопываются по max, не суммой.
-                self.assertEqual(model["Выплата по модели"], 1.0)
+                # Флаги соглашения схлопываются по max, не суммой.
                 self.assertEqual(model["Заключено соглашение"], 1.0)
                 self.assertEqual(model["_incident"], "0002")
                 self.assertEqual(model["_loss"], "000002; 000003")
@@ -833,7 +832,12 @@ class WeeklyFinEffectTests(unittest.TestCase):
         monitoring = _monitoring()
         monitoring["ЕстьПретензияВИнциденте"] = [1, 0, 0]
         monitoring["Претензия"] = [1, 0, 0]
+        monitoring["КолВоПретензий"] = [3, 0, 0]
+        monitoring["Обращение к ФУ"] = [1, 1, 1]
+        monitoring["Обращение к суду"] = [1, 0, 0]
         monitoring["Cумма выплаты по претензии"] = [0.0, 500.0, 500.0]
+        monitoring["Cумма выплат по ФУ"] = [700.0, 0.0, 0.0]
+        monitoring["Cумма выплаты по суду"] = [0.0, 0.0, 0.0]
         prepared, _, _ = calculation._prepare_monitoring_contract(
             monitoring, t_calc="2026-04-26"
         )
@@ -843,6 +847,13 @@ class WeeklyFinEffectTests(unittest.TestCase):
         self.assertTrue(model["_path_pretension"])
         self.assertEqual(control["_psr_pretension"], 0.0)
         self.assertEqual(model["_psr_pretension"], 1000.0)
+        # ФУ/суд — только по суммам: флаги витрины не создают путь.
+        self.assertTrue(control["_path_fu"])
+        self.assertFalse(model["_path_fu"])
+        self.assertFalse(control["_path_court"])
+        self.assertFalse(model["_path_court"])
+        # «КолВоПретензий» = 3 при нулевой сумме — счёт по-прежнему нулевой.
+        self.assertEqual(control["_n_pretensions"], 0)
 
     def test_pretension_stage_agreement_does_not_make_incident_agreement(self):
         primary = _row("100", "100", 0, "2026-04-20")
@@ -1055,7 +1066,12 @@ class WeeklyFinEffectTests(unittest.TestCase):
                 )
         pd.testing.assert_frame_equal(file_out, sql_out)
         self.assertEqual(len(file_out), 1)
-        self.assertIn("ЕстьОбращениеКФУВИнциденте", file_out.columns)
+        self.assertIn("СуммаВыплатыПоФУВИнциденте", file_out.columns)
+        for flag in (
+            "ЕстьОбращениеКФУВИнциденте",
+            "ЕстьОбращениеКСудуВИнциденте",
+        ):
+            self.assertNotIn(flag, file_out.columns)
 
     def test_source_and_vendor_calculations_are_byte_identical(self):
         vendor = (
