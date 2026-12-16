@@ -22,6 +22,10 @@ DEFAULT_TOLERANCE = 1.0
 # "main" оставлен как алиас pilot.
 FilialScope = Literal["pilot", "am", "all", "main"]
 
+# Служебная колонка: убыток с тем же номером, что инцидент = первичный убыток
+# инцидента. Соглашение, форма возмещения и «Иные затраты» берутся с него.
+PRIMARY_LOSS_COLUMN = "_is_primary_loss"
+
 # Алиасы заголовков со скринов: имена плывут («к доплате» / «к выплате»,
 # «в инциденте»).
 COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
@@ -50,8 +54,6 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
         "Выплата по модели в инциденте",
         "Выплата по модели",
     ),
-    # Убытковый флаг (не max по инциденту) — для кейсов применения модели.
-    "model_payout_loss": ("Выплата по модели",),
     "recommended": (
         "Сумма рекомендованная к доплате по модулю",
         "Сумма рекомендованная к выплате по модели",
@@ -129,6 +131,13 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
         "Претензия",
         "КолВоПретензий",
         "Кол-во претензий",
+    ),
+    "psr_pretension": (
+        "СуммаВыплатыПоПретензииВИнциденте",
+        "_psr_pretension",
+        "Cумма выплаты по претензии",
+        "Сумма выплаты по претензии",
+        "TARGET_FREQ_PRET_AMOUNT",
     ),
     "fu_flag": (
         "Обращение к ФУ",
@@ -626,12 +635,27 @@ def normalize_filial_scope(filial_scope: str) -> Literal["pilot", "am", "all"]:
     )
 
 
-def analytics_base_mask(
+def refund_form_mask(df: pd.DataFrame) -> pd.Series:
+    """Разрешённая форма возмещения: денежная / ремонт / соглашение.
+
+    Если колонка отсутствует — условие по ней не применяется (pass-through).
+    """
+    form_col = resolve_column(df, "refund_form")
+    if form_col is None:
+        return pd.Series(True, index=df.index)
+    text = df[form_col].fillna("").astype(str).str.casefold()
+    allowed = pd.Series(False, index=df.index)
+    for needle in ALLOWED_REFUND_FORM_NEEDLES:
+        allowed = allowed | text.str.contains(needle, na=False)
+    return allowed
+
+
+def analytics_structural_mask(
     df: pd.DataFrame,
     *,
     filial_scope: FilialScope = "pilot",
 ) -> pd.Series:
-    """Базовые фильтры аналитики (без сегментации по модели).
+    """Структурные фильтры аналитики — всё, кроме формы возмещения.
 
     ``filial_scope``:
       - ``pilot`` / ``main`` — Bpilot: без Архангельского/Марийского;
@@ -650,14 +674,6 @@ def analytics_base_mask(
         elif scope == "am":
             mask = mask & excluded
 
-    form_col = resolve_column(df, "refund_form")
-    if form_col is not None:
-        text = df[form_col].fillna("").astype(str).str.casefold()
-        allowed = pd.Series(False, index=df.index)
-        for needle in ALLOWED_REFUND_FORM_NEEDLES:
-            allowed = allowed | text.str.contains(needle, na=False)
-        mask = mask & allowed
-
     # «Фильтр только 0» из «Как группировать инцидент.xlsx»: строки,
     # списанные без предоставления ТС на осмотр (=1), в расчёт не входят.
     writeoff_tso_col = resolve_column(df, "writeoff_tso")
@@ -671,13 +687,20 @@ def analytics_base_mask(
     return mask
 
 
-def resolve_model_payout_loss_column(df: pd.DataFrame) -> str | None:
-    """Колонка убытковой «Выплата по модели» (не инцидентная)."""
-    col = resolve_column(df, "model_payout_loss")
-    if col is not None:
-        return col
-    # fallback: если в кадре только инцидентный алиас
-    return resolve_column(df, "model_payout")
+def analytics_base_mask(
+    df: pd.DataFrame,
+    *,
+    filial_scope: FilialScope = "pilot",
+) -> pd.Series:
+    """Базовые фильтры аналитики (без сегментации по модели).
+
+    Структурные условия (филиал, осмотр, тип объекта) и форма возмещения.
+    Порядок шагов в мониторингах задаёт вызов этих масок по отдельности —
+    см. ``analytics_structural_mask`` и ``refund_form_mask``.
+    """
+    return analytics_structural_mask(
+        df, filial_scope=filial_scope
+    ) & refund_form_mask(df)
 
 
 def intervention_mask(
@@ -687,19 +710,21 @@ def intervention_mask(
 ) -> pd.Series:
     """Контур финэффекта I (ожидаемый кейс).
 
-    B ∩ РезультатПроверки=1 ∩ Выплата по модели=1.
-    ``ВызовМодельСутяжность`` не используем:
+    B ∩ РезультатПроверки=1 ∩ Сумма рекомендованная > 0 ∩
+    Иные затраты > 0. ``ВызовМодельСутяжность`` не используем:
     при result=1 запись модели уже есть.
     """
     mask = analytics_base_mask(df, filial_scope=filial_scope)
     result_col = resolve_column(df, "result_check")
-    pay_col = resolve_model_payout_loss_column(df)
-    if result_col is None or pay_col is None:
+    other_col = resolve_column(df, "other_costs")
+    recommended_col = resolve_column(df, "recommended")
+    if result_col is None or other_col is None or recommended_col is None:
         return pd.Series(False, index=df.index)
     return (
         mask
         & _to_numeric(df[result_col]).fillna(-999).eq(1)
-        & _to_numeric(df[pay_col]).fillna(0).eq(1)
+        & _to_numeric(df[recommended_col]).fillna(0).gt(0)
+        & _to_numeric(df[other_col]).fillna(0).gt(0)
     )
 
 

@@ -77,8 +77,6 @@ _VITRINA_COLUMNS = (
     "СогласованнаяСуммаКВ",
     "Выплата из лимитов директоров филиалов",
     "Заключено соглашение",
-    "Выплата по модели",
-    "Выплата по модели в Инциденте",
     "Претензия",
     "Cумма выплаты по претензии",
     "КолВоПретензий",
@@ -89,7 +87,6 @@ _VITRINA_COLUMNS = (
     "Cумма выплаты по суду",
     "УбытокСтатус",
     "ТипПретензии",
-    "ДополнительныеВыплатыЗаявлено_Иные затраты",
 )
 _RETRO_CONTRACT_COLUMNS = (
     "FILIAL",
@@ -597,6 +594,66 @@ def _read_table(path: Path) -> pd.DataFrame:
     return pd.read_csv(path)
 
 
+def _read_vitrina_table(path: Path) -> pd.DataFrame:
+    """Локальная копия витрины: те же колонки, что в SQL-пути."""
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    if path.suffix.lower() in {".parquet", ".pq"}:
+        df = pd.read_parquet(path)
+    else:
+        df = pd.read_csv(path, sep=None, engine="python", encoding="utf-8-sig")
+    missing = [col for col in _VITRINA_COLUMNS if col not in df.columns]
+    if missing:
+        logger.warning(
+            "fin_effect monitoring file: нет колонок контракта %s",
+            missing,
+        )
+    else:
+        df = df[list(_VITRINA_COLUMNS)].copy()
+    return df
+
+
+def _finalize_monitoring_vitrina(
+    df: pd.DataFrame, *, source: str, start: str
+) -> pd.DataFrame:
+    """Один постпроцессинг для SQL- и file-пути витрины сутяжности."""
+    out = df
+    date_col = "ДатаЗаявления"
+    if date_col in out.columns:
+        dates = pd.to_datetime(out[date_col], errors="coerce")
+        n_before = len(out)
+        out = out.loc[dates >= pd.Timestamp(start)].copy()
+        logger.info(
+            "fin_effect monitoring period filter || source=%s || since=%s "
+            "|| rows %s → %s",
+            source,
+            start,
+            n_before,
+            len(out),
+        )
+    else:
+        logger.warning(
+            "fin_effect monitoring: нет [%s] — фильтр пилота не применён",
+            date_col,
+        )
+    try:
+        from querulus.fin_effect.excel_explore import (
+            enrich_incident_path_flags,
+        )
+
+        out = enrich_incident_path_flags(out)
+    except Exception as exc:  # noqa: BLE001 — на контуре без querulus src не валим весь шаг
+        logger.warning("enrich_incident_path_flags skipped: %s", exc)
+    logger.info(
+        "fin_effect monitoring ← %s || since=%s || rows=%s || shape=%s",
+        source,
+        start,
+        len(out),
+        tuple(out.shape),
+    )
+    return out
+
+
 def _main_hive_table() -> str:
     """Ретро — train dataset с суммовыми/ПСР-колонками."""
     override = os.environ.get("FIN_EFFECT_RETRO_HIVE", "").strip()
@@ -728,20 +785,18 @@ def _load_monitoring_vitrina(
 ) -> pd.DataFrame:
     """Витрина сутяжности из OISUU (не SPR-логи).
 
-    FIN_EFFECT_MONITORING_PATH — csv/parquet для отладки.
-    SQL читает только колонки контракта и строки с ДатаЗаявления >= пилота.
-    enrich_incident_path_flags добавляет флаги ФУ/суда на уровне инцидента.
+    FIN_EFFECT_MONITORING_PATH — локальная копия csv/parquet для поиска
+    ошибок. Она проходит тот же фильтр по ДатаЗаявления, проекцию колонок
+    контракта и enrich_incident_path_flags, что и SQL-путь.
     """
-    if settings.fin_effect_monitoring_path:
-        df = _read_table(Path(settings.fin_effect_monitoring_path))
-        logger.info(
-            "fin_effect monitoring ← file %s || rows=%s",
-            settings.fin_effect_monitoring_path,
-            len(df),
-        )
-        return df
-
     start = pilot_start or _pilot_start_default()
+    if settings.fin_effect_monitoring_path:
+        path = Path(settings.fin_effect_monitoring_path)
+        df = _read_vitrina_table(path)
+        return _finalize_monitoring_vitrina(
+            df, source=f"file {path}", start=start
+        )
+
     columns = ", ".join(f"[{col}]" for col in _VITRINA_COLUMNS)
     sql = (
         f"SELECT {columns} FROM {FIN_EFFECT_VITRINA} "
@@ -752,22 +807,9 @@ def _load_monitoring_vitrina(
         df = pd.read_sql(sql, conn, params=[start])
     finally:
         conn.close()
-    try:
-        from querulus.fin_effect.excel_explore import (
-            enrich_incident_path_flags,
-        )
-
-        df = enrich_incident_path_flags(df)
-    except Exception as exc:  # noqa: BLE001 — на контуре без querulus src не валим весь шаг
-        logger.warning("enrich_incident_path_flags skipped: %s", exc)
-    logger.info(
-        "fin_effect monitoring ← OISUU %s || since=%s || rows=%s || shape=%s",
-        FIN_EFFECT_VITRINA,
-        start,
-        len(df),
-        tuple(df.shape),
+    return _finalize_monitoring_vitrina(
+        df, source=f"OISUU {FIN_EFFECT_VITRINA}", start=start
     )
-    return df
 
 
 def load_fin_effect_jobs(

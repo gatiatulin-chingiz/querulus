@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import sys
+import tempfile
 import types
 import unittest
 from dataclasses import fields, replace
@@ -98,22 +99,20 @@ def _retro():
 def _parity_monitoring():
     rows = []
     for branch, filial in enumerate(("Владимирский", "Омский")):
-        rows.append(
-            _row(f"c{branch}", f"{branch + 1:06d}", -100, "2026-04-27", filial)
-        )
+        control = f"{branch + 1:06d}"
+        rows.append(_row(control, control, -100, "2026-04-27", filial))
         for batch, date in enumerate(("2026-05-04", "2026-05-11")):
             for result in (0, 1):
-                incident = f"m{branch}-{batch}-{result}"
+                base = 10 + branch * 20 + batch * 4 + result * 2
+                incident = f"{base:06d}"
                 for loss_index in range(2):
-                    loss = (
-                        10 + branch * 20 + batch * 4 + result * 2 + loss_index
-                    )
-                    row = _row(incident, f"{loss:06d}", result, date, filial)
+                    loss = f"{base + loss_index:06d}"
+                    row = _row(incident, loss, result, date, filial)
                     if loss_index:
                         row["РезультатПроверки"] = np.nan
                     rows.append(row)
     rows.append(rows[-1].copy())  # duplicate loss must not enter coverage
-    excluded = _row("excluded", "000099", 1, "2026-04-20")
+    excluded = _row("000099", "000099", 1, "2026-04-20")
     excluded["ФормаВозмещения"] = "Списанный"
     rows.append(excluded)
     return pd.DataFrame(rows)
@@ -288,14 +287,17 @@ class WeeklyFinEffectTests(unittest.TestCase):
             "bootstrap_compliance_iterations": 0,
             "bootstrap_n_jobs": 1,
         }
+        monitoring = _monitoring()
+        model_one = monitoring["РезультатПроверки"].eq(1)
+        monitoring.loc[model_one, "Иные затраты"] = 0.0
         public = calculation.estimate_monitoring_effect(
-            _monitoring(), _retro(), **kwargs
+            monitoring, _retro(), **kwargs
         )
         priors = calculation.compute_terminal_priors(
             _retro(), pilot_filials=calculation.PILOT_FILIALS
         )
         private = calculation._estimate_monitoring_effect(
-            _monitoring(), _retro(), priors=priors, **kwargs
+            monitoring, _retro(), priors=priors, **kwargs
         )
         self.assert_dataclass_equal(public, private)
         self.assertTrue(public.bootstrap_samples.empty)
@@ -811,6 +813,250 @@ class WeeklyFinEffectTests(unittest.TestCase):
                 self.assertEqual(model["Категория"], "1 000,00")
                 pd.testing.assert_frame_equal(monitoring, original)
 
+    def test_same_number_rule_excludes_and_prioritizes_incidents(self):
+        first = _row("100", "099", 0, "2026-04-20")
+        same = _row("100", "100", 1, "2026-04-25")
+        orphan = _row("200", "201", -100, "2026-04-20")
+        prepared, contract, warnings = (
+            calculation._prepare_monitoring_contract(
+                pd.DataFrame([first, same, orphan]), t_calc="2026-04-26"
+            )
+        )
+        self.assertEqual(prepared["_incident"].tolist(), ["100"])
+        self.assertEqual(prepared["_result"].tolist(), [1])
+        self.assertEqual(contract["n_incidents_without_same_number_loss"], "1")
+        self.assertTrue(
+            any("без убытка с тем же номером" in w for w in warnings), warnings
+        )
+
+    def test_pretension_flag_uses_pretension_amount_not_source_flags(self):
+        monitoring = _monitoring()
+        monitoring["ЕстьПретензияВИнциденте"] = [1, 0, 0]
+        monitoring["Претензия"] = [1, 0, 0]
+        monitoring["Cумма выплаты по претензии"] = [0.0, 500.0, 500.0]
+        prepared, _, _ = calculation._prepare_monitoring_contract(
+            monitoring, t_calc="2026-04-26"
+        )
+        control = prepared.loc[prepared["_group"].eq("control")].iloc[0]
+        model = prepared.loc[prepared["_group"].eq("model")].iloc[0]
+        self.assertFalse(control["_path_pretension"])
+        self.assertTrue(model["_path_pretension"])
+        self.assertEqual(control["_psr_pretension"], 0.0)
+        self.assertEqual(model["_psr_pretension"], 1000.0)
+
+    def test_pretension_stage_agreement_does_not_make_incident_agreement(self):
+        primary = _row("100", "100", 0, "2026-04-20")
+        primary["ФормаВозмещения"] = "Денежная"
+        primary["Заключено соглашение"] = 0
+        pretension = _row("100", "101", 0, "2026-04-21")
+        pretension["УбытокСтатус"] = "Претензионный"
+        pretension["ФормаВозмещения"] = "Соглашение"
+        pretension["Заключено соглашение"] = 1
+        prepared, _, _ = calculation._prepare_monitoring_contract(
+            pd.DataFrame([primary, pretension]), t_calc="2026-04-26"
+        )
+        incident = prepared.iloc[0]
+        self.assertEqual(incident["_incident"], "100")
+        self.assertEqual(incident["ФормаВозмещения"], "Денежная")
+        self.assertEqual(incident["Заключено соглашение"], 0.0)
+        self.assertFalse(incident["_agreement"])
+
+    def test_same_number_filter_runs_before_base_filters(self):
+        # Первичный убыток 500 отсекается фильтром формы возмещения («Отказ»),
+        # значит инцидент не участвует, даже если другой убыток проходит.
+        broken = {
+            **_row("500", "500", 1, "2026-04-20"),
+            "ФормаВозмещения": "Отказ",
+        }
+        # Вторичный убыток того же инцидента базовые фильтры проходит, но
+        # первичный (с тем же номером) отсечён — инцидент не участвует.
+        broken_extra = {
+            **_row("500", "501", 1, "2026-04-21"),
+            "УбытокСтатус": "Претензионный",
+        }
+        healthy = _row("502", "502", -100, "2026-04-20")
+        prepared, contract, _ = calculation._prepare_monitoring_contract(
+            pd.DataFrame([broken, broken_extra, healthy]), t_calc="2026-04-26"
+        )
+        self.assertEqual(prepared["_incident"].tolist(), ["502"])
+        self.assertEqual(contract["n_incidents_without_same_number_loss"], "0")
+        self.assertEqual(
+            contract["n_incidents_primary_lost_by_structural_filters"], "0"
+        )
+        self.assertEqual(
+            contract["n_incidents_primary_lost_by_form_filter"], "1"
+        )
+
+    def test_psr_keeps_amounts_from_losses_cut_by_refund_form(self):
+        # Σ ПСР считается до фильтра формы возмещения: выплата по претензии с
+        # неразрешённой формой остаётся фактом инцидента.
+        primary = _row("700", "700", 1, "2026-04-20")
+        pretension = {
+            **_row("700", "701", 1, "2026-04-21"),
+            "УбытокСтатус": "Претензионный",
+            "ФормаВозмещения": "Отказ",
+            "Cумма выплаты по претензии": 400.0,
+        }
+        prepared, contract, _ = calculation._prepare_monitoring_contract(
+            pd.DataFrame([primary, pretension]), t_calc="2026-04-26"
+        )
+        self.assertEqual(prepared["_incident"].tolist(), ["700"])
+        self.assertEqual(
+            contract["n_incidents_primary_lost_by_form_filter"], "0"
+        )
+        self.assertEqual(float(prepared["_psr_pretension"].sum()), 400.0)
+        self.assertEqual(int(prepared["_n_pretensions"].sum()), 1)
+
+    def test_psr_excludes_amounts_from_losses_cut_by_structure(self):
+        # Структурные фильтры (филиал, ТипОбъекта, осмотр) стоят до Σ ПСР:
+        # убыток, отсечённый ими, в фактический ПСР инцидента не входит.
+        primary = _row("710", "710", 1, "2026-04-20")
+        by_filial = {
+            **_row("710", "711", 1, "2026-04-21"),
+            "УбытокСтатус": "Претензионный",
+            "Филиал": "Архангельский",
+            "Cумма выплаты по претензии": 500.0,
+        }
+        by_object = {
+            **_row("710", "712", 1, "2026-04-22"),
+            "УбытокСтатус": "Претензионный",
+            "ТипОбъектаАвтотранспорт": 0,
+            "Cумма выплаты по претензии": 300.0,
+        }
+        prepared, _, _ = calculation._prepare_monitoring_contract(
+            pd.DataFrame([primary, by_filial, by_object]), t_calc="2026-04-26"
+        )
+        self.assertEqual(prepared["_incident"].tolist(), ["710"])
+        self.assertEqual(float(prepared["_psr_pretension"].sum()), 0.0)
+        self.assertEqual(int(prepared["_n_pretensions"].sum()), 0)
+
+    def test_extra_costs_without_payment_are_excluded(self):
+        bad = {
+            **_row("600", "600", 1, "2026-04-20"),
+            "Иные затраты": 500.0,
+            "СуммаПлатежа": 0.0,
+        }
+        healthy = _row("601", "601", -100, "2026-04-20")
+        prepared, contract, _ = calculation._prepare_monitoring_contract(
+            pd.DataFrame([bad, healthy]), t_calc="2026-04-26"
+        )
+        self.assertEqual(prepared["_incident"].tolist(), ["601"])
+        self.assertEqual(contract["n_bad_payout_losses_excluded"], "1")
+
+    def test_unpaid_extra_costs_on_pretension_row_are_excluded_too(self):
+        # На шаге 1 «Иные затраты» остаются только у статуса «Первичный»,
+        # поэтому аномалию ищем по исходным строкам, а не по агрегату.
+        primary = _row("610", "610", 1, "2026-04-20")
+        claim = {
+            **_row("610", "611", 1, "2026-04-22"),
+            "УбытокСтатус": "Претензионный",
+            "Иные затраты": 5000.0,
+            "СуммаПлатежа": 0.0,
+            "Cумма выплаты по претензии": 0.0,
+        }
+        prepared, contract, _ = calculation._prepare_monitoring_contract(
+            pd.DataFrame([primary, claim]), t_calc="2026-04-26"
+        )
+        self.assertEqual(contract["n_bad_payout_losses_excluded"], "1")
+        self.assertEqual(prepared["_loss_ids"].tolist(), ["610"])
+
+    def test_agreement_on_secondary_primary_status_loss_is_not_counted(self):
+        primary = {
+            **_row("700", "700", 0, "2026-04-20"),
+            "Заключено соглашение": 0,
+        }
+        secondary = {
+            **_row("700", "701", 0, "2026-04-21"),
+            "ФормаВозмещения": "Соглашение",
+        }
+        prepared, _, _ = calculation._prepare_monitoring_contract(
+            pd.DataFrame([primary, secondary]), t_calc="2026-04-26"
+        )
+        incident = prepared.iloc[0]
+        self.assertFalse(incident["_agreement"])
+        self.assertEqual(incident["ФормаВозмещения"], "Денежная")
+
+    def test_psr_kept_for_losses_cut_by_base_filters(self):
+        primary = _row("800", "800", 1, "2026-04-20")
+        court = {
+            **_row("800", "801", 1, "2026-04-25"),
+            "УбытокСтатус": "Судебный",
+            "ФормаВозмещения": "Судебная ФУ",
+            "Сумма выплат по ФУ": 25000.0,
+        }
+        prepared, _, _ = calculation._prepare_monitoring_contract(
+            pd.DataFrame([primary, court]), t_calc="2026-04-26"
+        )
+        incident = prepared.iloc[0]
+        self.assertEqual(incident["_psr_fu"], 25000.0)
+        self.assertEqual(incident["_observed_psr"], 25000.0)
+        self.assertTrue(incident["_path_fu"])
+
+    def test_pretension_count_aggregated_from_amounts(self):
+        claims = [
+            {
+                **_row("900", "900", -100, "2026-04-20"),
+                "Cумма выплаты по претензии": 0.0,
+            },
+            {
+                **_row("900", "901", -100, "2026-04-22"),
+                "УбытокСтатус": "Претензионный",
+                "Cумма выплаты по претензии": 300.0,
+            },
+            {
+                **_row("900", "902", -100, "2026-04-23"),
+                "УбытокСтатус": "Претензионный",
+                "Cумма выплаты по претензии": 120.0,
+            },
+        ]
+        prepared, _, _ = calculation._prepare_monitoring_contract(
+            pd.DataFrame(claims), t_calc="2026-04-26"
+        )
+        incident = prepared.iloc[0]
+        self.assertEqual(incident["_n_pretensions"], 2)
+        self.assertEqual(incident["_psr_pretension"], 420.0)
+        self.assertTrue(incident["_path_pretension"])
+
+    def test_file_and_sql_vitrina_paths_are_identical(self):
+        base = _row("100", "100", 1, "2026-04-20")
+        old = {
+            **base,
+            "НомерИнцидент": "101",
+            "Убыток": "101",
+            "ДатаЗаявления": "2026-04-19",
+        }
+        raw = pd.DataFrame(
+            [
+                {col: base.get(col, 0) for col in pipeline._VITRINA_COLUMNS},
+                {col: old.get(col, 0) for col in pipeline._VITRINA_COLUMNS},
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ВитринаСутяжность.csv"
+            raw.to_csv(path, index=False, sep=";", encoding="utf-8-sig")
+            sql_frame = pipeline._read_vitrina_table(path)
+            file_settings = types.SimpleNamespace(
+                fin_effect_monitoring_path=str(path)
+            )
+            sql_settings = types.SimpleNamespace(fin_effect_monitoring_path="")
+            file_out = pipeline._load_monitoring_vitrina(
+                file_settings, pilot_start="2026-04-20"
+            )
+            with (
+                mock.patch.object(
+                    pipeline, "connect_oisuu", return_value=mock.Mock()
+                ),
+                mock.patch.object(
+                    pipeline.pd, "read_sql", return_value=sql_frame
+                ),
+            ):
+                sql_out = pipeline._load_monitoring_vitrina(
+                    sql_settings, pilot_start="2026-04-20"
+                )
+        pd.testing.assert_frame_equal(file_out, sql_out)
+        self.assertEqual(len(file_out), 1)
+        self.assertIn("ЕстьОбращениеКФУВИнциденте", file_out.columns)
+
     def test_source_and_vendor_calculations_are_byte_identical(self):
         vendor = (
             PROJECT_ROOT
@@ -820,7 +1066,14 @@ class WeeklyFinEffectTests(unittest.TestCase):
             / "fin_effect"
         )
         source = PROJECT_ROOT / "src" / "querulus" / "fin_effect"
-        for name in ("excel_monitoring.py", "monitoring_snapshots.py"):
+        for name in (
+            "excel_explore.py",
+            "excel_monitoring.py",
+            "excel_synthetic.py",
+            "monitoring_analytics.py",
+            "monitoring_report.py",
+            "monitoring_snapshots.py",
+        ):
             self.assertEqual(
                 (source / name).read_bytes(), (vendor / name).read_bytes()
             )

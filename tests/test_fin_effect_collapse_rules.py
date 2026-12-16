@@ -33,6 +33,8 @@ STATUS = "УбытокСтатус"
 ZONE = "ЗонаУрегулирования"
 PRETENSION_TYPE = "ТипПретензии"
 WRITEOFF = "УбытокСписан_НеПредоставлениеТСнаОсмотр"
+REFUND = "ФормаВозмещения"
+AGREEMENT = "Заключено соглашение"
 
 
 def _row(loss, *, incident="I1", result=0, call_date="2026-01-05", **extra):
@@ -70,13 +72,24 @@ def _aggregate(frame, **kwargs):
 
 
 def _collapse(frame, **kwargs):
-    aggregated, _ = _aggregate(frame)
+    refund_col = kwargs.pop("refund_col", None)
+    shared = {
+        key: kwargs[key]
+        for key in (
+            "amount_cols",
+            "status_col",
+            "recommended_col",
+            "psr_amount_cols",
+        )
+        if key in kwargs
+    }
+    aggregated, _ = _aggregate(frame, refund_col=refund_col, **shared)
     return calculation.collapse_monitoring_to_incident(
         aggregated,
         incident_col=INCIDENT,
         loss_col=LOSS,
         result_col=RESULT,
-        refund_col=None,
+        refund_col=refund_col,
         call_col=CALL,
         call_date_col=CALL_DATE,
         application_col=APPLICATION,
@@ -255,6 +268,68 @@ class IncidentCollapseTests(unittest.TestCase):
         )
         incident = _collapse(frame).iloc[0]
         self.assertTrue(pd.isna(incident[RESULT]))
+
+    def test_same_number_loss_wins_over_earlier_application_date(self):
+        frame = pd.DataFrame(
+            [
+                _row(
+                    "10",
+                    incident="11",
+                    result=0,
+                    call_date="2026-01-01",
+                    **{
+                        APPLICATION: "2026-01-01",
+                        ZONE: "Z10",
+                        RECOMMENDED: 100.0,
+                    },
+                ),
+                _row(
+                    "11",
+                    incident="11",
+                    result=1,
+                    call_date="2026-01-05",
+                    **{
+                        APPLICATION: "2026-01-02",
+                        ZONE: "Z11",
+                        RECOMMENDED: 200.0,
+                    },
+                ),
+            ]
+        )
+        incident = _collapse(frame, recommended_col=RECOMMENDED).iloc[0]
+        self.assertEqual(incident[RESULT], 1)
+        self.assertEqual(incident[ZONE], "Z11")
+        self.assertEqual(incident[RECOMMENDED], 200.0)
+
+    def test_pretension_stage_agreement_is_ignored(self):
+        frame = pd.DataFrame(
+            [
+                _row(
+                    "L1",
+                    **{
+                        STATUS: "Первичный",
+                        REFUND: "Денежная",
+                        AGREEMENT: 0,
+                    },
+                ),
+                _row(
+                    "L2",
+                    result=None,
+                    call_date=None,
+                    **{
+                        CALL: 0,
+                        STATUS: "Претензионный",
+                        REFUND: "Соглашение",
+                        AGREEMENT: 1,
+                    },
+                ),
+            ]
+        )
+        incident = _collapse(frame, status_col=STATUS, refund_col=REFUND).iloc[
+            0
+        ]
+        self.assertEqual(incident[REFUND], "Денежная")
+        self.assertEqual(incident[AGREEMENT], 0)
 
 
 class LossStatusTests(unittest.TestCase):

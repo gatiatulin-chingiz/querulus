@@ -10,24 +10,24 @@ import pandas as pd
 from querulus.fin_effect.excel_explore import (
     INCIDENT_COURT_COL,
     INCIDENT_FU_COL,
+    PRIMARY_LOSS_COLUMN,
     FilialScope,
     _to_numeric,
     analytics_base_mask,
     enrich_incident_path_flags,
     resolve_column,
-    resolve_model_payout_loss_column,
 )
 
 RESULT_OUT_OF_MODEL = -100
 
 VARIANT2_LABELS = {
     "ignored_zero_paid": (
-        "вызов=1, result=0, выплата=1 (результат проигнорирован)"
+        "вызов=1, result=0, Иные затраты>0 (результат проигнорирован)"
     ),
-    "out_of_model_paid": "вызов=1, result=−100, выплата=1 (вне модели)",
-    "applied_one_paid": "вызов=1, result=1, выплата=1 (модель применена)",
+    "out_of_model_paid": "вызов=1, result=−100, Иные затраты>0 (вне модели)",
+    "applied_one_paid": "вызов=1, result=1, Иные затраты>0 (инструмент)",
     "recommended_unpaid": (
-        "вызов=1, result=1, выплата=0 (рекомендация без доплаты)"
+        "вызов=1, result=1, Иные затраты=0 (рекомендация без доплаты)"
     ),
 }
 
@@ -74,11 +74,12 @@ def control_mask(
     return base & _to_numeric(df[result_col]).eq(RESULT_OUT_OF_MODEL)
 
 
-def model_payout_loss_mask(df: pd.DataFrame) -> pd.Series:
-    col = resolve_model_payout_loss_column(df)
+def instrument_applied_loss_mask(df: pd.DataFrame) -> pd.Series:
+    """Инструмент/модель применены на убытке: «Иные затраты» > 0."""
+    col = resolve_column(df, "other_costs")
     if col is None:
         return pd.Series(False, index=df.index)
-    return _to_numeric(df[col]).fillna(0).eq(1)
+    return _to_numeric(df[col]).fillna(0.0).gt(0)
 
 
 def model_call_flag_mask(df: pd.DataFrame) -> pd.Series:
@@ -93,7 +94,7 @@ def benefit_mask(
     *,
     filial_scope: FilialScope = "pilot",
 ) -> pd.Series:
-    """Устаревшая маска: result=1 ∧ выплата=1 (для совместимости)."""
+    """Устаревшая маска: result=1 ∧ Иные затраты>0 (для совместимости)."""
     base = analytics_base_mask(df, filial_scope=filial_scope)
     result_col = resolve_column(df, "result_check")
     if result_col is None:
@@ -101,7 +102,7 @@ def benefit_mask(
     return (
         base
         & _to_numeric(df[result_col]).fillna(-999).eq(1)
-        & model_payout_loss_mask(df)
+        & instrument_applied_loss_mask(df)
     )
 
 
@@ -110,7 +111,7 @@ def cost_mask_variant1(
     *,
     filial_scope: FilialScope = "pilot",
 ) -> pd.Series:
-    """Устаревшая cost-маска v1: ручеёк 0/1 с выплатой."""
+    """Устаревшая cost-маска v1: ручеёк 0/1 с Иные затраты>0."""
     base = analytics_base_mask(df, filial_scope=filial_scope)
     result_col = resolve_column(df, "result_check")
     if result_col is None:
@@ -118,7 +119,7 @@ def cost_mask_variant1(
     return (
         base
         & _to_numeric(df[result_col]).isin([0, 1])
-        & model_payout_loss_mask(df)
+        & instrument_applied_loss_mask(df)
     )
 
 
@@ -129,7 +130,7 @@ def variant2_case_masks(
 ) -> dict[str, pd.Series]:
     base = analytics_base_mask(df, filial_scope=filial_scope)
     call = model_call_flag_mask(df)
-    pay = model_payout_loss_mask(df)
+    pay = instrument_applied_loss_mask(df)
     result_col = resolve_column(df, "result_check")
     empty = pd.Series(False, index=df.index)
     if result_col is None:
@@ -146,7 +147,20 @@ def variant2_case_masks(
     }
 
 
-def agreement_mask(df: pd.DataFrame) -> pd.Series:
+def _primary_rows_mask(df: pd.DataFrame) -> pd.Series | None:
+    status_col = resolve_column(df, "loss_status")
+    if status_col is None:
+        return None
+    return (
+        df[status_col]
+        .fillna("")
+        .astype(str)
+        .str.casefold()
+        .str.contains("первичн", na=False)
+    )
+
+
+def _agreement_scope_mask(df: pd.DataFrame) -> pd.Series:
     flag = resolve_column(df, "agreement")
     form = resolve_column(df, "refund_form")
     out = pd.Series(False, index=df.index)
@@ -158,12 +172,32 @@ def agreement_mask(df: pd.DataFrame) -> pd.Series:
     return out
 
 
+def agreement_mask(df: pd.DataFrame) -> pd.Series:
+    """Соглашение по первичному убытку инцидента.
+
+    Если размечена ``PRIMARY_LOSS_COLUMN`` (убыток с тем же номером, что
+    инцидент) — соглашение считается только по нему; вторичные убытки, даже
+    со статусом «Первичный», не учитываются. Иначе — по строкам статуса
+    «Первичный».
+    """
+    primary = None
+    if PRIMARY_LOSS_COLUMN in df.columns:
+        primary = df[PRIMARY_LOSS_COLUMN].fillna(False).astype(bool)
+    if primary is None or not primary.any():
+        primary = _primary_rows_mask(df)
+    if primary is not None and primary.any():
+        return _agreement_scope_mask(df.loc[primary]).reindex(
+            df.index, fill_value=False
+        )
+    return _agreement_scope_mask(df)
+
+
 def segment_111_mask(
     df: pd.DataFrame,
     *,
     filial_scope: FilialScope = "pilot",
 ) -> pd.Series:
-    """Сегмент 111: result=1 ∧ выплата по модели=1 ∧ соглашение=1."""
+    """Сегмент 111: result=1 ∧ Иные затраты>0 ∧ соглашение=1."""
     base = analytics_base_mask(df, filial_scope=filial_scope)
     result_col = resolve_column(df, "result_check")
     if result_col is None:
@@ -171,16 +205,17 @@ def segment_111_mask(
     return (
         base
         & _to_numeric(df[result_col]).fillna(-999).eq(1)
-        & model_payout_loss_mask(df)
+        & instrument_applied_loss_mask(df)
         & agreement_mask(df)
     )
 
 
 def pretension_mask(df: pd.DataFrame) -> pd.Series:
-    col = resolve_column(df, "pretension")
+    """Флаг претензии — только по сумме выплаты по претензии, не по флагам."""
+    col = resolve_column(df, "psr_pretension")
     if col is None:
         return pd.Series(False, index=df.index)
-    return _as_bool01(df[col]).astype(bool)
+    return _to_numeric(df[col]).fillna(0.0).gt(0.0)
 
 
 def _share_row(
@@ -386,7 +421,7 @@ def filial_usage_stats(
         if result_col is not None
         else pd.Series("missing", index=df.index)
     )
-    pay = model_payout_loss_mask(df)
+    pay = instrument_applied_loss_mask(df)
     rows: list[dict[str, Any]] = []
     for filial, idx in (
         df.loc[base].groupby(filial_col, dropna=False).groups.items()

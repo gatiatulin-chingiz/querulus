@@ -45,18 +45,26 @@ _MAIN_MODELS = (
 def _build_monitoring_claims(*, n_rows: int, seed: int) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     result = rng.choice([RESULT_OUT_OF_MODEL, 0, 1], size=n_rows)
-    payout = (result == 1) & (rng.random(n_rows) < 0.6)
-    agreement = (result == 1) & (rng.random(n_rows) < 0.5)
+    model_payout = (result == 1) & (rng.random(n_rows) < 0.6)
+    rules_only_payout = (result != 1) & (rng.random(n_rows) < 0.15)
+    instrument_applied = model_payout | rules_only_payout
+    agreement = rng.random(n_rows) < 0.5
+    declared_extra = rng.random(n_rows) < 0.25
     today = pd.Timestamp.today().normalize()
     psr = np.where(
         rng.random(n_rows) < 0.08, rng.uniform(1_000, 30_000, n_rows), 0.0
     )
-    applied = agreement & (rng.random(n_rows) < 0.8)
+
     frame = pd.DataFrame(
         {
-            "Убыток": [f"SYN-{index:06d}" for index in range(n_rows)],
+            "Убыток": [
+                incident_id if index % 2 == 0 else f"{incident_id}-B"
+                for index, incident_id in enumerate(
+                    f"SYN-{idx // 2:06d}" for idx in range(n_rows)
+                )
+            ],
             "НомерИнцидент": [
-                f"INC-{index // 2:06d}" for index in range(n_rows)
+                f"SYN-{index // 2:06d}" for index in range(n_rows)
             ],
             "Филиал": rng.choice(PILOT_FILIALS, size=n_rows),
             "ФормаВозмещения": np.where(agreement, "Соглашение", "Денежная"),
@@ -72,9 +80,9 @@ def _build_monitoring_claims(*, n_rows: int, seed: int) -> pd.DataFrame:
                 result == 1, rng.uniform(10_000, 80_000, n_rows), 0.0
             ),
             "Иные затраты": np.where(
-                payout, rng.uniform(5_000, 60_000, n_rows), 0.0
+                instrument_applied, rng.uniform(5_000, 60_000, n_rows), 0.0
             ),
-            "Выплата по модели": payout.astype(int),
+            "Выплата по модели": model_payout.astype(int),
             "Заключено соглашение": agreement.astype(int),
             "ВызовМодельСутяжность": np.where(
                 result != RESULT_OUT_OF_MODEL,
@@ -95,7 +103,7 @@ def _build_monitoring_claims(*, n_rows: int, seed: int) -> pd.DataFrame:
             ).astype(int),
             "СогласованнаяСуммаКВ": 0.0,
             "ДополнительныеВыплатыЗаявлено_Иные затраты": np.where(
-                applied,
+                declared_extra,
                 rng.uniform(1_000, 50_000, n_rows),
                 0.0,
             ),
