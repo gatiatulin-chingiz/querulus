@@ -2242,6 +2242,7 @@ def _money_cell(part: pd.DataFrame) -> dict[str, float]:
             "sum_model_payout": 0.0,
             "sum_recommended_used": 0.0,
             "sum_over_recommended": 0.0,
+            "sum_total_topup": 0.0,
         }
     paid = part["_paid_to_date"]
     rec = part["_recommended_extra"]
@@ -2257,6 +2258,7 @@ def _money_cell(part: pd.DataFrame) -> dict[str, float]:
         "sum_model_payout": float(payout.sum()),
         "sum_recommended_used": float(used.sum()),
         "sum_over_recommended": float(over.sum()),
+        "sum_total_topup": float(part["_total_topup_amount"].sum()),
     }
 
 
@@ -2276,13 +2278,20 @@ def _attach_agreement_instruments(
 ) -> tuple[pd.DataFrame, list[str]]:
     """Применение инструмента + класс рычага на инциденте.
 
-    Единственный признак применения инструмента/модели — «Иные затраты» > 0.
+    Доплата идёт тремя каналами: «Иные затраты» (доплата по расчёту),
+    «ПереплатаЕМР+(безКВ)» и «СогласованнаяСуммаКВ» (лимит директора).
+    Последние два в «Иные затраты» не входят, поэтому в сумму доплаты
+    входят все три, а деньги правил означают применение правил.
+
     Сценарии:
     3.1 model, result=1, rec>0, 0<other<=rec → модель;
     3.2 model, result=1, rec>0, other>rec → модель + правила;
     3.3 model, result=0, rec=0, other>0 → правила;
     3.4 control, result=−100, rec=0, other>0 → правила;
-    3.5 other=0 → без инструментов.
+    3.5 other=0 и переплаты ЕМР+ / лимита директора нет → без инструментов;
+    3.6 переплата ЕМР+ или лимит директора > 0 → доплата увеличена на эти
+    суммы, инцидент — правила (или модель + правила, если модель сама
+    рекомендовала доплату).
     """
     work = frame.copy()
     warnings: list[str] = []
@@ -2342,9 +2351,14 @@ def _attach_agreement_instruments(
             else pd.Series(np.nan, index=work.index)
         )
 
-    instrument_applied = other_costs.gt(0)
-    model_rec = instrument_applied & result.eq(1) & recommended.gt(0)
-    rules = instrument_applied & (~model_rec | other_costs.gt(recommended))
+    rules_money = work["_emr_overpay"] + work["_director_limit_amount"]
+    work["_total_topup_amount"] = other_costs + rules_money
+
+    instrument_applied = work["_total_topup_amount"].gt(0)
+    model_rec = other_costs.gt(0) & result.eq(1) & recommended.gt(0)
+    rules = rules_money.gt(0) | (
+        other_costs.gt(0) & (~model_rec | other_costs.gt(recommended))
+    )
     work["_instrument_applied"] = instrument_applied
     work["_model_rec"] = model_rec
     work["_rules"] = rules
@@ -2536,6 +2550,9 @@ def _agreement_instrument_tables(
                     )
                     if len(sub)
                     else 0.0,
+                    "sum_total_topup": float(sub["_total_topup_amount"].sum())
+                    if len(sub)
+                    else 0.0,
                 }
             )
     money = pd.DataFrame(money_rows)
@@ -2581,6 +2598,11 @@ def _agreement_instrument_tables(
                         )
                         if n and cls != INSTRUMENT_NO_AGREEMENT
                         else 0.0,
+                        "sum_total_topup": float(
+                            sub["_total_topup_amount"].sum()
+                        )
+                        if n and cls != INSTRUMENT_NO_AGREEMENT
+                        else 0.0,
                     }
                 )
     filial = pd.DataFrame(filial_rows)
@@ -2593,9 +2615,9 @@ def _agreement_funnel_tables(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Воронка: обычное соглашение / с доплатой / без; вызов модели; деньги.
 
-    Обычное соглашение = есть соглашение и инструмент не применён
-    (Иные затраты = 0). Группа 2 = не обычное соглашение
-    (без соглашения или с доплатой).
+    Обычное соглашение = есть соглашение и доплат нет (Иные затраты =
+    ПереплатаЕМР+ = СогласованнаяСуммаКВ = 0). Группа 2 = не обычное
+    соглашение (без соглашения или с доплатой).
     """
     n_all = len(frame)
     agr = frame["_agreement"].fillna(False).astype(bool)
