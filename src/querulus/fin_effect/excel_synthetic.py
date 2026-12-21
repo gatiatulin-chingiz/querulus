@@ -86,6 +86,11 @@ def build_synthetic_claims_excel(
                 rng.integers(0, 120, n_rows),
                 unit="D",
             ),
+            "ДатаУрегулирования": today
+            - pd.to_timedelta(
+                rng.integers(0, 120, n_rows),
+                unit="D",
+            ),
             "Cумма выплаты по претензии": psr,
             "Сумма выплат по ФУ": 0.0,
             "Сумма выплаты по суду": 0.0,

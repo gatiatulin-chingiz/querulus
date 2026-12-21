@@ -150,6 +150,7 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
         "Дата заявления",
         "ДатаСобытия",
     ),
+    "settlement_date": ("ДатаУрегулирования", "Дата урегулирования"),
     "model_call_date": (
         "Дата вызова модели сутяжности",
         "Дата_выхода_модели_ступенчатая",
@@ -619,6 +620,15 @@ def refund_form_mask(df: pd.DataFrame) -> pd.Series:
     for needle in ALLOWED_REFUND_FORM_NEEDLES:
         allowed = allowed | text.str.contains(needle, na=False)
     return allowed
+
+
+def repair_form_mask(df: pd.DataFrame) -> pd.Series:
+    """Ремонтная форма возмещения: отдельная категория аналитики."""
+    form_col = resolve_column(df, "refund_form")
+    if form_col is None:
+        return pd.Series(False, index=df.index)
+    text = df[form_col].fillna("").astype(str).str.casefold()
+    return text.str.contains("ремонт", na=False)
 
 
 def analytics_structural_mask(

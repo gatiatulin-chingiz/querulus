@@ -47,6 +47,7 @@ def _row(incident, loss, result, date="2026-04-20", filial="Владимирск
         "ВызовМодельСутяжность": 1,
         "Дата вызова модели сутяжности": date,
         "ДатаЗаявления": date,
+        "ДатаУрегулирования": date,
         "Cумма выплаты по претензии": 100.0 if result == -100 else 0.0,
         "Сумма выплат по ФУ": 0.0,
         "Сумма выплаты по суду": 0.0,
@@ -782,6 +783,45 @@ class WeeklyFinEffectTests(unittest.TestCase):
         self.assertEqual(contract["n_incidents_without_same_number_loss"], "1")
         self.assertTrue(
             any("без убытка с тем же номером" in w for w in warnings), warnings
+        )
+
+    def test_unsettled_losses_are_excluded_from_monitoring(self):
+        settled = _row("100", "100", 1, "2026-04-20")
+        unsettled = _row("200", "200", 1, "2026-04-21")
+        unsettled["ДатаУрегулирования"] = None
+        blank = _row("300", "300", -100, "2026-04-22")
+        blank["ДатаУрегулирования"] = ""
+        with self.assertLogs(
+            "querulus.fin_effect.excel_monitoring", level="INFO"
+        ) as logs:
+            prepared, contract, warnings = (
+                calculation._prepare_monitoring_contract(
+                    pd.DataFrame([settled, unsettled, blank]),
+                    t_calc="2026-04-26",
+                )
+            )
+        self.assertEqual(prepared["_incident"].tolist(), ["100"])
+        self.assertEqual(contract["n_unsettled_losses_excluded"], "2")
+        self.assertEqual(contract["settlement_date"], "ДатаУрегулирования")
+        self.assertTrue(
+            any("неурегулированн" in w for w in warnings), warnings
+        )
+        self.assertTrue(
+            any("rows 3 → 1" in record for record in logs.output),
+            logs.output,
+        )
+
+    def test_missing_settlement_column_keeps_rows_with_warning(self):
+        monitoring = _monitoring().drop(columns=["ДатаУрегулирования"])
+        prepared, contract, warnings = (
+            calculation._prepare_monitoring_contract(
+                monitoring, t_calc="2026-04-26"
+            )
+        )
+        self.assertEqual(len(prepared), 2)
+        self.assertEqual(contract["n_unsettled_losses_excluded"], "0")
+        self.assertTrue(
+            any("ДатаУрегулирования" in w for w in warnings), warnings
         )
 
     def test_pretension_flag_uses_pretension_amount_not_source_flags(self):

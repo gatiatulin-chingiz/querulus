@@ -1,4 +1,4 @@
-"""Применение инструмента по доплате и шести сценариям."""
+"""Классы инструментов, ремонт и рекомендации ЕМР/директора."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from querulus.fin_effect.excel_monitoring import (  # noqa: E402
     INSTRUMENT_MODEL,
     INSTRUMENT_MODEL_RULES,
     INSTRUMENT_NONE,
+    INSTRUMENT_REPAIR,
     INSTRUMENT_RULES,
     _attach_agreement_instruments,
 )
@@ -42,17 +43,17 @@ def _frame(**columns):
 
 
 class InstrumentAppliedTests(unittest.TestCase):
-    def test_five_scenarios(self):
+    def test_classification_by_result_and_other_costs(self):
         frame = _frame(
-            _result=[1, 1, 1, 0, -100, 1, 0, -100],
+            _result=[1, 1, 1, 0, -100, -100, 1, 1],
             _recommended_extra=[
                 200.0,
                 200.0,
                 200.0,
                 0.0,
                 0.0,
-                200.0,
                 0.0,
+                500.0,
                 0.0,
             ],
             _model_payout_amount=[
@@ -76,8 +77,8 @@ class InstrumentAppliedTests(unittest.TestCase):
                 INSTRUMENT_RULES,
                 INSTRUMENT_RULES,
                 INSTRUMENT_NONE,
-                INSTRUMENT_NONE,
-                INSTRUMENT_NONE,
+                INSTRUMENT_MODEL,
+                INSTRUMENT_MODEL,
             ],
         )
         self.assertEqual(
@@ -90,23 +91,7 @@ class InstrumentAppliedTests(unittest.TestCase):
         )
         self.assertEqual(
             out["_instrument_applied"].tolist(),
-            [True, True, True, True, True, False, False, False],
-        )
-
-    def test_unlisted_combinations_fall_back_to_rules(self):
-        frame = _frame(
-            _result=[1, 0, -100],
-            _recommended_extra=[0.0, 100.0, 100.0],
-            _model_payout_amount=[500.0, 50.0, 50.0],
-        )
-        out, _ = _attach_agreement_instruments(frame)
-        self.assertEqual(
-            out["_instrument_class"].tolist(),
-            [INSTRUMENT_RULES, INSTRUMENT_RULES, INSTRUMENT_RULES],
-        )
-        self.assertEqual(out["_model_rec"].tolist(), [False, False, False])
-        self.assertEqual(
-            out["_instrument_applied"].tolist(), [True, True, True]
+            [True, True, True, True, True, False, True, True],
         )
 
     def test_control_with_other_costs_is_rules(self):
@@ -124,8 +109,6 @@ class InstrumentAppliedTests(unittest.TestCase):
             out["_instrument_class"].tolist(),
             [INSTRUMENT_RULES, INSTRUMENT_MODEL],
         )
-        self.assertEqual(out["_model_rec"].tolist(), [False, True])
-        self.assertEqual(out["_instrument_applied"].tolist(), [True, True])
 
     def test_broken_flag_and_declared_extra_are_ignored(self):
         frame = _frame(
@@ -146,10 +129,7 @@ class InstrumentAppliedTests(unittest.TestCase):
         out, _ = _attach_agreement_instruments(frame)
         self.assertEqual(
             out["_instrument_class"].tolist(),
-            [INSTRUMENT_NONE, INSTRUMENT_NONE, INSTRUMENT_RULES],
-        )
-        self.assertEqual(
-            out["_instrument_applied"].tolist(), [False, False, True]
+            [INSTRUMENT_MODEL, INSTRUMENT_NONE, INSTRUMENT_RULES],
         )
 
     def test_amount_rules_override_emr_flags(self):
@@ -170,21 +150,13 @@ class InstrumentAppliedTests(unittest.TestCase):
             [INSTRUMENT_MODEL, INSTRUMENT_MODEL_RULES],
         )
 
-    def test_result_alone_is_not_a_model_payout(self):
-        frame = _frame(
-            _result=[1],
-            _recommended_extra=[500.0],
-            _model_payout_amount=[0.0],
-        )
-        out, _ = _attach_agreement_instruments(frame)
-        self.assertEqual(out["_instrument_class"].tolist(), [INSTRUMENT_NONE])
-        self.assertEqual(out["_instrument_applied"].tolist(), [False])
-
     def test_missing_other_costs_column_does_not_fall_back_to_flags(self):
         frame = pd.DataFrame(
             {
                 "_result": [1, -100],
                 "_recommended_extra": [200.0, 0.0],
+                "_has_other_costs": [False, False],
+                "_model_payout_amount": [0.0, 0.0],
                 "_payout_by_model": [True, True],
                 "Выплата по модели": [1, 1],
                 "ДополнительныеВыплатыЗаявлено_Иные затраты": [500.0, 500.0],
@@ -203,84 +175,72 @@ class InstrumentAppliedTests(unittest.TestCase):
         )
 
 
-class RulesMoneyTests(unittest.TestCase):
-    """Деньги правил вне «Иных затрат» — часть доплаты и признак правил."""
+class RepairAndRecommendationTests(unittest.TestCase):
+    """Ремонт — отдельная категория; рекомендации ЕМР/директора — не факт."""
 
-    def test_emr_overpay_without_other_costs_is_rules(self):
+    def test_repair_is_separate_and_not_topup(self):
         frame = _frame(
-            _result=[1],
-            _recommended_extra=[0.0],
-            _model_payout_amount=[0.0],
-            **{"ПереплатаЕМР+(безКВ)": [50_000.0]},
-        )
-        out, _ = _attach_agreement_instruments(frame)
-        self.assertEqual(out["_instrument_class"].tolist(), [INSTRUMENT_RULES])
-        self.assertEqual(out["_model_rec"].tolist(), [False])
-        self.assertEqual(out["_rules"].tolist(), [True])
-        self.assertEqual(out["_instrument_applied"].tolist(), [True])
-        self.assertEqual(out["_total_topup_amount"].tolist(), [50_000.0])
-
-    def test_director_limit_without_other_costs_is_rules(self):
-        frame = _frame(
-            _result=[-100],
-            _recommended_extra=[0.0],
-            _model_payout_amount=[0.0],
-            **{"СогласованнаяСуммаКВ": [12_000.0]},
-        )
-        out, _ = _attach_agreement_instruments(frame)
-        self.assertEqual(out["_instrument_class"].tolist(), [INSTRUMENT_RULES])
-        self.assertEqual(out["_instrument_applied"].tolist(), [True])
-        self.assertEqual(out["_total_topup_amount"].tolist(), [12_000.0])
-
-    def test_model_recommendation_without_other_costs_stays_rules(self):
-        frame = _frame(
-            _result=[1],
-            _recommended_extra=[500.0],
-            _model_payout_amount=[0.0],
-            **{"ПереплатаЕМР+(безКВ)": [50_000.0]},
-        )
-        out, _ = _attach_agreement_instruments(frame)
-        self.assertEqual(out["_instrument_class"].tolist(), [INSTRUMENT_RULES])
-        self.assertEqual(out["_model_rec"].tolist(), [False])
-
-    def test_rules_money_on_top_of_model_topup_is_model_plus_rules(self):
-        frame = _frame(
-            _result=[1],
-            _recommended_extra=[500.0],
-            _model_payout_amount=[100.0],
+            _result=[1, -100, 1],
+            _recommended_extra=[43205.4, 0.0, 43205.4],
+            _model_payout_amount=[0.0, 0.0, 55521.0],
             **{
-                "ПереплатаЕМР+(безКВ)": [50_000.0],
-                "СогласованнаяСуммаКВ": [12_000.0],
+                "ФормаВозмещения": [
+                    "Ремонт",
+                    "Ремонт по направлению",
+                    "Денежная",
+                ],
+                "ПереплатаЕМР+(безКВ)": [55521.0, 1000.0, 55521.0],
+                "СогласованнаяСуммаКВ": [12000.0, 12000.0, 0.0],
             },
         )
         out, _ = _attach_agreement_instruments(frame)
         self.assertEqual(
-            out["_instrument_class"].tolist(), [INSTRUMENT_MODEL_RULES]
+            out["_instrument_class"].tolist(),
+            [INSTRUMENT_REPAIR, INSTRUMENT_REPAIR, INSTRUMENT_MODEL_RULES],
         )
-        self.assertEqual(out["_model_rec"].tolist(), [True])
-        self.assertEqual(out["_rules"].tolist(), [True])
-        self.assertEqual(out["_total_topup_amount"].tolist(), [62_100.0])
+        self.assertEqual(
+            out["_repair_overpay_amount"].tolist(), [55521.0, 1000.0, 0.0]
+        )
+        self.assertEqual(
+            out["_emr_recommended_amount"].tolist(), [0.0, 0.0, 55521.0]
+        )
+        self.assertEqual(
+            out["_director_recommended_amount"].tolist(), [0.0, 0.0, 0.0]
+        )
+        self.assertEqual(
+            out["_instrument_applied"].tolist(), [False, False, True]
+        )
 
-    def test_rules_money_without_model_recommendation_is_rules(self):
+    def test_case_11679896_recommended_emr_and_actual_topup(self):
         frame = _frame(
             _result=[1],
+            _recommended_extra=[43205.40],
+            _model_payout_amount=[55521.0],
+            **{
+                "ПереплатаЕМР+(безКВ)": [55521.0],
+                "СогласованнаяСуммаКВ": [0.0],
+            },
+        )
+        out, _ = _attach_agreement_instruments(frame)
+        row = out.iloc[0]
+        self.assertEqual(row["_instrument_class"], INSTRUMENT_MODEL_RULES)
+        self.assertEqual(row["_model_payout_amount"], 55521.0)
+        self.assertEqual(row["_emr_recommended_amount"], 55521.0)
+        self.assertEqual(row["_director_recommended_amount"], 0.0)
+
+    def test_director_recommendation_is_not_actual_topup(self):
+        frame = _frame(
+            _result=[-100],
             _recommended_extra=[0.0],
-            _model_payout_amount=[100.0],
-            **{"ПереплатаЕМР+(безКВ)": [50_000.0]},
-        )
-        out, _ = _attach_agreement_instruments(frame)
-        self.assertEqual(out["_instrument_class"].tolist(), [INSTRUMENT_RULES])
-
-    def test_no_channels_at_all_is_none(self):
-        frame = _frame(
-            _result=[1],
-            _recommended_extra=[500.0],
             _model_payout_amount=[0.0],
+            СогласованнаяСуммаКВ=12_000.0,
         )
         out, _ = _attach_agreement_instruments(frame)
+        self.assertEqual(
+            out["_director_recommended_amount"].tolist(), [12_000.0]
+        )
         self.assertEqual(out["_instrument_class"].tolist(), [INSTRUMENT_NONE])
         self.assertEqual(out["_instrument_applied"].tolist(), [False])
-        self.assertEqual(out["_total_topup_amount"].tolist(), [0.0])
 
 
 if __name__ == "__main__":

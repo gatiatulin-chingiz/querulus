@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ from querulus.fin_effect.excel_explore import (
     analytics_structural_mask,
     load_monitoring_frame,
     refund_form_mask,
+    repair_form_mask,
     resolve_column,
 )
 from querulus.fin_effect.excel_synthetic import build_synthetic_claims_excel
@@ -38,6 +40,7 @@ from querulus.fin_effect.monitoring_analytics import (
     shares_as_percent,
 )
 
+LOGGER = logging.getLogger(__name__)
 FU_FEE_DEFAULT = 100_000.0
 COURT_FEE_DEFAULT = 15_000.0
 RETRO_AS_OF_DEFAULT = "2025-06-30"
@@ -95,15 +98,17 @@ INSTRUMENT_MODEL_RULES = "модель + правила"
 INSTRUMENT_RULES = "правила"
 INSTRUMENT_NONE = "без инструментов"
 INSTRUMENT_NO_AGREEMENT = "без соглашения"
+INSTRUMENT_REPAIR = "ремонт"
 INSTRUMENT_CLASS_ORDER: tuple[str, ...] = (
     INSTRUMENT_MODEL,
     INSTRUMENT_MODEL_RULES,
     INSTRUMENT_RULES,
     INSTRUMENT_NONE,
 )
-# Доли от всех инцидентов: классы соглашений + «без соглашения».
+# Доли от всех инцидентов: классы соглашений, ремонт и «без соглашения».
 INSTRUMENT_SHARE_ORDER: tuple[str, ...] = (
     *INSTRUMENT_CLASS_ORDER,
+    INSTRUMENT_REPAIR,
     INSTRUMENT_NO_AGREEMENT,
 )
 WRITEOFF_REFUND_NEEDLES = ("списан",)
@@ -1438,6 +1443,7 @@ def _prepare_monitoring_contract(
     )
     call_col = resolve_column(df, "model_call")
     application_col = _required_alias(df, "application_date", "ДатаЗаявления")
+    settlement_col = resolve_column(df, "settlement_date")
     refund_col = resolve_column(df, "refund_form")
     status_col = resolve_column(df, "loss_status")
     psr_columns = {
@@ -1476,6 +1482,40 @@ def _prepare_monitoring_contract(
     if n_dup_rows:
         warnings.append(
             f"Схлопывание строк убытка: объединено {n_dup_rows} лишних строк."
+        )
+
+    # 1.5) Только урегулированные убытки: ДатаУрегулирования заполнена.
+    n_unsettled_losses = 0
+    if settlement_col is not None:
+        settled_raw = pd.to_datetime(
+            df[settlement_col], errors="coerce"
+        ).notna()
+        settled_keys = set(
+            _normalized_id_key(df[loss_col]).loc[settled_raw]
+        )
+        settled_mask = _normalized_id_key(work[loss_col]).isin(settled_keys)
+        rows_before = len(work)
+        n_unsettled_losses = int((~settled_mask).sum())
+        work = work.loc[settled_mask].copy()
+        LOGGER.info(
+            "unsettled losses filter rows %s → %s || shape=%s",
+            rows_before,
+            len(work),
+            work.shape,
+        )
+        if n_unsettled_losses:
+            warnings.append(
+                "Исключено неурегулированных убытков "
+                f"(ДатаУрегулирования пуста): {n_unsettled_losses}."
+            )
+        if work.empty:
+            raise ValueError(
+                "После фильтра неурегулированных убытков нет строк"
+            )
+    else:
+        warnings.append(
+            "Нет колонки «ДатаУрегулирования» — фильтр неурегулированных "
+            "убытков не применён."
         )
 
     # даты до фильтров — иначе groupby может оставить object
@@ -1673,16 +1713,13 @@ def _prepare_monitoring_contract(
         _to_numeric(work[recommended_col]).fillna(0.0).clip(lower=0.0)
     )
     # «Иные затраты» = фактическая доплата (инструмент/правила/модель)
+    work["_has_other_costs"] = other_costs_col is not None
     if other_costs_col is not None:
         work["_model_payout_amount"] = (
             _to_numeric(work[other_costs_col]).fillna(0.0).clip(lower=0.0)
         )
     else:
         work["_model_payout_amount"] = 0.0
-        warnings.append(
-            "Нет колонки «Иные затраты» — доплата/инструмент = 0, "
-            "классы инструментов не определяются."
-        )
     work["_agreement"] = agreement_mask(work)
     work, instrument_warnings = _attach_agreement_instruments(work)
     warnings.extend(instrument_warnings)
@@ -1790,6 +1827,8 @@ def _prepare_monitoring_contract(
         "psr_fu": psr_columns["fu"],
         "psr_court": psr_columns["court"],
         "n_rows_after_loss_dedupe_removed": str(n_dup_rows),
+        "n_unsettled_losses_excluded": str(n_unsettled_losses),
+        "settlement_date": settlement_col or "",
         "n_incidents_without_same_number_loss": str(
             n_incidents_without_same_loss
         ),
@@ -2242,7 +2281,6 @@ def _money_cell(part: pd.DataFrame) -> dict[str, float]:
             "sum_model_payout": 0.0,
             "sum_recommended_used": 0.0,
             "sum_over_recommended": 0.0,
-            "sum_total_topup": 0.0,
         }
     paid = part["_paid_to_date"]
     rec = part["_recommended_extra"]
@@ -2258,7 +2296,6 @@ def _money_cell(part: pd.DataFrame) -> dict[str, float]:
         "sum_model_payout": float(payout.sum()),
         "sum_recommended_used": float(used.sum()),
         "sum_over_recommended": float(over.sum()),
-        "sum_total_topup": float(part["_total_topup_amount"].sum()),
     }
 
 
@@ -2278,46 +2315,53 @@ def _attach_agreement_instruments(
 ) -> tuple[pd.DataFrame, list[str]]:
     """Применение инструмента + класс рычага на инциденте.
 
-    Доплата идёт тремя каналами: «Иные затраты» (доплата по расчёту),
-    «ПереплатаЕМР+(безКВ)» и «СогласованнаяСуммаКВ» (лимит директора).
-    Последние два в «Иные затраты» не входят, поэтому в сумму доплаты
-    входят все три, а деньги правил означают применение правил.
+    Классы (кроме ремонта):
+    - model, result=1, recommendation>0, other<=recommendation → модель;
+    - model, result=1, other>recommendation → модель + правила;
+    - result=0 (или control) и other>0 → правила;
+    - иначе → без инструментов.
 
-    Сценарии:
-    3.1 model, result=1, rec>0, 0<other<=rec → модель;
-    3.2 model, result=1, rec>0, other>rec → модель + правила;
-    3.3 model, result=0, rec=0, other>0 → правила;
-    3.4 control, result=−100, rec=0, other>0 → правила;
-    3.5 other=0 и переплаты ЕМР+ / лимита директора нет → без инструментов;
-    3.6 переплата ЕМР+ или лимит директора > 0 → доплата увеличена на эти
-    суммы, инцидент — правила (или модель + правила, если модель сама
-    рекомендовала доплату).
+    Ремонтная форма — отдельная категория «ремонт»: разница СТОА/ЕМР
+    в ``ПереплатаЕМР+(безКВ)`` не считается доплатой.
+    Для неремонтных инцидентов ``_emr_recommended_amount`` — рекомендуемый
+    ЕМР из ``ПереплатаЕМР+(безКВ)``, ``_director_recommended_amount`` —
+    рекомендуемая доплата из ``СогласованнаяСуммаКВ``; фактическая доплата
+    всегда равна ``Иные затраты`` (и уже входит в ``Выплата``).
     """
     work = frame.copy()
     warnings: list[str] = []
     emr_amt_col = resolve_column(work, "emr20_overpay")
     dir_amt_col = resolve_column(work, "director_limit_amount")
 
+    work["_is_repair"] = repair_form_mask(work).fillna(False).astype(bool)
     if emr_amt_col is not None:
-        work["_emr_overpay"] = (
+        source_emr = (
             _to_numeric(work[emr_amt_col]).fillna(0.0).clip(lower=0.0)
         )
     else:
-        work["_emr_overpay"] = 0.0
+        source_emr = pd.Series(0.0, index=work.index)
         warnings.append(
-            "Нет колонки ПереплатаЕМР+(безКВ) — Σ переплаты ЕМР в классах = 0."
+            "Нет колонки ПереплатаЕМР+(безКВ) — "
+            "Σ рекомендуемого ЕМР в классах = 0."
         )
     if dir_amt_col is not None:
-        work["_director_limit_amount"] = (
+        source_director = (
             _to_numeric(work[dir_amt_col]).fillna(0.0).clip(lower=0.0)
         )
     else:
-        work["_director_limit_amount"] = 0.0
+        source_director = pd.Series(0.0, index=work.index)
         warnings.append(
             "Нет колонки СогласованнаяСуммаКВ — "
-            "Σ лимита директора в классах = 0."
+            "Σ рекомендуемой доплаты в классах = 0."
         )
 
+    if "_has_other_costs" in work.columns:
+        has_other_costs = bool(work["_has_other_costs"].astype(bool).any())
+    else:
+        has_other_costs = (
+            "_model_payout_amount" in work.columns
+            or resolve_column(work, "other_costs") is not None
+        )
     if "_model_payout_amount" in work.columns:
         other_costs = _to_numeric(work["_model_payout_amount"])
     else:
@@ -2326,10 +2370,11 @@ def _attach_agreement_instruments(
             other_costs = _to_numeric(work[other_costs_col])
         else:
             other_costs = pd.Series(0.0, index=work.index)
-            warnings.append(
-                "Нет колонки «Иные затраты» — доплата/инструмент = 0, "
-                "классы инструментов не определяются."
-            )
+    if not has_other_costs:
+        warnings.append(
+            "Нет колонки «Иные затраты» — доплата/инструмент = 0, "
+            "классы инструментов не определяются."
+        )
     other_costs = other_costs.fillna(0.0).clip(lower=0.0)
     if "_recommended_extra" in work.columns:
         recommended = _to_numeric(work["_recommended_extra"])
@@ -2351,25 +2396,59 @@ def _attach_agreement_instruments(
             else pd.Series(np.nan, index=work.index)
         )
 
-    rules_money = work["_emr_overpay"] + work["_director_limit_amount"]
-    work["_total_topup_amount"] = other_costs + rules_money
-
-    instrument_applied = work["_total_topup_amount"].gt(0)
-    model_rec = other_costs.gt(0) & result.eq(1) & recommended.gt(0)
-    rules = rules_money.gt(0) | (
-        other_costs.gt(0) & (~model_rec | other_costs.gt(recommended))
+    is_repair = work["_is_repair"]
+    non_repair = ~is_repair
+    work["_emr_recommended_amount"] = np.where(
+        non_repair.to_numpy(dtype=bool),
+        source_emr.to_numpy(dtype=float),
+        0.0,
     )
-    work["_instrument_applied"] = instrument_applied
+    work["_repair_overpay_amount"] = np.where(
+        is_repair.to_numpy(dtype=bool),
+        source_emr.to_numpy(dtype=float),
+        0.0,
+    )
+    work["_director_recommended_amount"] = np.where(
+        non_repair.to_numpy(dtype=bool),
+        source_director.to_numpy(dtype=float),
+        0.0,
+    )
+
+    is_model_result = result.eq(1) & non_repair & has_other_costs
+    class_model = is_model_result
+    class_rules = (
+        non_repair
+        & has_other_costs
+        & (
+            (~result.eq(1) & other_costs.gt(0))
+            | (is_model_result & other_costs.gt(recommended))
+        )
+    )
+    # Исторический флаг исполнения рекомендации для compliance/ITT:
+    # результат модели есть, рекомендация и доплата ненулевые.
+    model_rec = (
+        non_repair
+        & other_costs.gt(0)
+        & result.eq(1)
+        & recommended.gt(0)
+    )
+    work["_instrument_applied"] = non_repair & (
+        other_costs.gt(0) | class_model | class_rules
+    )
     work["_model_rec"] = model_rec
-    work["_rules"] = rules
-    work["_instrument_class"] = [
-        _instrument_class_label(bool(m), bool(r))
-        for m, r in zip(
-            work["_model_rec"].tolist(),
-            work["_rules"].tolist(),
+    work["_rules"] = class_rules
+    labels = [
+        INSTRUMENT_REPAIR
+        if repair
+        else _instrument_class_label(bool(m), bool(r))
+        for repair, m, r in zip(
+            is_repair.tolist(),
+            class_model.tolist(),
+            class_rules.tolist(),
             strict=True,
         )
     ]
+    work["_instrument_class"] = labels
     return work, warnings
 
 
@@ -2482,9 +2561,20 @@ def _agreement_instrument_tables(
         return empty, empty, empty, empty
 
     def _class_mask(part: pd.DataFrame, cls: str) -> pd.Series:
+        is_repair = (
+            part["_is_repair"].fillna(False).astype(bool)
+            if "_is_repair" in part.columns
+            else pd.Series(False, index=part.index)
+        )
+        if cls == INSTRUMENT_REPAIR:
+            return is_repair
         if cls == INSTRUMENT_NO_AGREEMENT:
-            return ~part["_is_agr"]
-        return part["_is_agr"] & part["_instrument_class"].eq(cls)
+            return ~part["_is_agr"] & ~is_repair
+        return (
+            part["_is_agr"]
+            & ~is_repair
+            & part["_instrument_class"].eq(cls)
+        )
 
     def _share_rows(
         part: pd.DataFrame,
@@ -2542,15 +2632,14 @@ def _agreement_instrument_tables(
                     )
                     if len(sub)
                     else 0.0,
-                    "sum_emr_overpay": float(sub["_emr_overpay"].sum())
-                    if len(sub)
-                    else 0.0,
-                    "sum_director_limit": float(
-                        sub["_director_limit_amount"].sum()
+                    "sum_emr_recommended": float(
+                        sub["_emr_recommended_amount"].sum()
                     )
                     if len(sub)
                     else 0.0,
-                    "sum_total_topup": float(sub["_total_topup_amount"].sum())
+                    "sum_director_recommended": float(
+                        sub["_director_recommended_amount"].sum()
+                    )
                     if len(sub)
                     else 0.0,
                 }
@@ -2590,16 +2679,13 @@ def _agreement_instrument_tables(
                         )
                         if n and cls != INSTRUMENT_NO_AGREEMENT
                         else 0.0,
-                        "sum_emr_overpay": float(sub["_emr_overpay"].sum())
-                        if n and cls != INSTRUMENT_NO_AGREEMENT
-                        else 0.0,
-                        "sum_director_limit": float(
-                            sub["_director_limit_amount"].sum()
+                        "sum_emr_recommended": float(
+                            sub["_emr_recommended_amount"].sum()
                         )
                         if n and cls != INSTRUMENT_NO_AGREEMENT
                         else 0.0,
-                        "sum_total_topup": float(
-                            sub["_total_topup_amount"].sum()
+                        "sum_director_recommended": float(
+                            sub["_director_recommended_amount"].sum()
                         )
                         if n and cls != INSTRUMENT_NO_AGREEMENT
                         else 0.0,
@@ -2615,9 +2701,10 @@ def _agreement_funnel_tables(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Воронка: обычное соглашение / с доплатой / без; вызов модели; деньги.
 
-    Обычное соглашение = есть соглашение и доплат нет (Иные затраты =
-    ПереплатаЕМР+ = СогласованнаяСуммаКВ = 0). Группа 2 = не обычное
-    соглашение (без соглашения или с доплатой).
+    Обычное соглашение = есть соглашение и инструмент не применялся
+    (_instrument_applied = 0: класс без инструментов и фактической доплаты
+    нет).
+    Группа 2 = не обычное соглашение (без соглашения или с инструментом).
     """
     n_all = len(frame)
     agr = frame["_agreement"].fillna(False).astype(bool)

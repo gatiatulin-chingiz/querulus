@@ -166,6 +166,7 @@ def build_synthetic_frames(
         rng.integers(0, span, len(monitoring)), unit="D"
     )
     monitoring["Дата вызова модели сутяжности"] = monitoring["ДатаЗаявления"]
+    monitoring["ДатаУрегулирования"] = monitoring["ДатаЗаявления"]
     retro = _build_synthetic_retro(n_rows=n_retro, seed=seed + 1)
     return monitoring, retro
 
