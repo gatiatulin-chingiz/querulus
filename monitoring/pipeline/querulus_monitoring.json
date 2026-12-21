@@ -21,7 +21,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Мониторинг модели «Сутяжность» (Querulus): падения при расчёте, сдвиг данных и деньги.\n\nСверху вниз четыре блока. «Ошибки» — когда модель падала. «Датадрифт» — насколько свежие данные разошлись с обучающими. «Финэффект» — сколько модель экономит и какая часть потока уходит в неё. Последний блок сравнивает model и control: как меняется путь убытка и как часто назначаются инструменты доплаты.\n\nФильтры. «Модель» действует на весь дашборд, можно выбрать несколько. «Трек» относится только к датадрифту: input — сырой запрос в ОИСУУ, model_output — ответ модели. «Филиал» работает в «Доле потока» и в четвёртом блоке.\n\nНа линейных графиках крайняя правая точка — последний пересчёт; в «Финэффекте» итоговые цифры — карточки последнего пересчёта. Период в правом верхнем углу обрезает линии и столбики, таблицы от него не зависят и показывают всё накопленное (у них свои лимиты: топ-50, топ-200, последний срез). Цвета дрифта: зелёный — сдвига нет, жёлтый — заметный (PSI от 0.1), красный — сильный (PSI от 0.3). PSI — индекс сдвига: 0 значит «как при обучении», чем больше, тем сильнее разошлись данные. «п.п.» — процентные пункты, простая разница двух процентов: 5% → 7% это +2 п.п. Годовые суммы — оценка «если так будет год», а не факт кассы."
+        "content": "Мониторинг модели «Сутяжность» (Querulus): падения при расчёте, сдвиг данных и деньги.\n\nСверху вниз четыре блока. «Ошибки» — когда модель падала. «Датадрифт» — насколько свежие данные разошлись с обучающими. «Финэффект» — сколько модель экономит и какая часть потока уходит в неё. Последний блок сравнивает model и control: как меняется путь убытка и как часто назначаются инструменты доплаты.\n\nФильтры. «Модель» действует на весь дашборд, можно выбрать несколько. «Трек» относится только к датадрифту: input — сырой запрос в ОИСУУ, model_output — ответ модели. «Филиал» работает в «Доле потока» и в четвёртом блоке.\n\nНа линейных графиках крайняя правая точка — последний пересчёт; в «Финэффекте» и блоке сравнения model/control итоговые цифры — карточки и таблицы последнего пересчёта. Период в правом верхнем углу обрезает линии и столбики, таблицы от него не зависят и показывают всё накопленное (у них свои лимиты: топ-50, топ-200, последний срез). Цвета дрифта: зелёный — сдвига нет, жёлтый — заметный (PSI от 0.1), красный — сильный (PSI от 0.3). PSI — индекс сдвига: 0 значит «как при обучении», чем больше, тем сильнее разошлись данные. «п.п.» — процентные пункты, простая разница двух процентов: 5% → 7% это +2 п.п. Годовые суммы — оценка «если так будет год», а не факт кассы."
       },
       "transparent": true
     },
@@ -931,26 +931,26 @@
       "title": "",
       "transparent": true,
       "gridPos": {
-        "h": 10,
+        "h": 8,
         "w": 24,
         "x": 0,
         "y": 110
       },
       "options": {
         "mode": "markdown",
-        "content": "Как модель меняет путь убытка: чаще ли дело заканчивается соглашением, реже ли доходит до претензии, ФУ или суда, чаще ли назначаются инструменты доплаты. Везде сравнение model против control, накопительно с начала пилота.\n\nРаботает только основная модель (main). На model и control убытки делятся по «РезультатПроверки»: −100 значит control. Фильтр «Филиал» действует на все три графика. «п.п.» — процентные пункты, простая разница двух процентов: 5% → 7% это +2 п.п.\n\n«Доли путей» — разница model − control по каждому пути. Плюс по соглашениям значит, что в model их доля выше, минус по претензиям, ФУ или суду — что ниже.\n\nДва нижних графика устроены одинаково; под каждым — таблица последнего пересчёта по филиалам: control, model и gap в п.п. На графике только gap, разница model − control в процентных пунктах: первый — по соглашениям без применённого инструмента («Иные затраты» = 0), второй — по общей доле соглашений. В тултипе при наведении видны доли control и model и сам gap по каждому филиалу; серия — филиал. Инструмент определяют только по «Иные затраты» > 0."
+        "content": "Как модель меняет путь убытка: чаще ли дело заканчивается соглашением, реже ли доходит до претензии, ФУ или суда, чаще ли назначаются инструменты доплаты. Везде сравнение model против control, накопительно с начала пилота.\n\nРаботает только основная модель (main). На model и control убытки делятся по «РезультатПроверки»: −100 значит control. Фильтр «Модель» и «Филиал» действует на все блоки. «п.п.» — процентные пункты, простая разница двух процентов: 5% → 7% это +2 п.п.\n\nКарточки «Доли путей» — последний пересчёт, разница model − control по каждому пути. Плюс по соглашениям значит, что в model их доля выше, минус по претензиям, ФУ или суду — что ниже.\n\nКарточки по филиалам показывают последний пересчёт gap model − control в п.п.: сначала по соглашениям без применённого инструмента («Иные затраты» = 0), затем по общей доле соглашений. Под ними — таблицы последнего пересчёта с долями control, model и gap по каждому филиалу. Инструмент определяют только по «Иные затраты» > 0."
       }
     },
     {
       "id": 24,
-      "title": "Доли путей: model − control по датам пересчёта, п.п.",
-      "description": "Разница долей путей model − control по датам пересчёта, в процентных пунктах. Только основная модель, накопительный срез с начала пилота, фильтр «Филиал». Плюс по соглашениям значит, что в model их доля выше, чем в control; минус по претензиям, ФУ или суду — что ниже.",
-      "type": "timeseries",
+      "title": "Доли путей: model − control (последний пересчёт), п.п.",
+      "description": "Последний пересчёт на дату из week_start: всё окно с начала пилота заново считается на актуальных данных. Значение — разница долей model − control по каждому пути в процентных пунктах: соглашения, претензии, ФУ, суд. Показан выбранный филиал или свод «(все)».",
+      "type": "stat",
       "gridPos": {
-        "h": 7,
+        "h": 6,
         "w": 24,
         "x": 0,
-        "y": 120
+        "y": 118
       },
       "datasource": {
         "type": "mssql",
@@ -960,47 +960,55 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(f.week_start AS DATETIME2) AS [time],\n  f.stem + N' | ' + v.seg AS metric,\n  CAST(v.val AS FLOAT) AS [value]\nFROM [agrafana].[Querulus_FinEffect] f\nCROSS APPLY (VALUES\n  (N'Соглашения', f.agreement_share_lift_pp),\n  (N'Претензии', f.pretension_share_lift_pp),\n  (N'ФУ', f.fu_share_lift_pp),\n  (N'Суд', f.court_share_lift_pp)\n) v(seg, val)\nWHERE f.slot = N'main'\n  AND f.stem IN (${model:sqlstring})\n  AND (\n    ('${filial}' = '__all__' AND f.filial = N'(все)')\n    OR ('${filial}' <> '__all__' AND f.filial = N'${filial}')\n  )\nORDER BY 1, 2",
+          "rawSql": "WITH base AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS model_name,\n    stem,\n    week_start,\n    agreement_share_lift_pp,\n    pretension_share_lift_pp,\n    fu_share_lift_pp,\n    court_share_lift_pp,\n    ROW_NUMBER() OVER (\n      PARTITION BY stem\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND (\n      ('${filial}' = '__all__' AND filial = N'(все)')\n      OR ('${filial}' <> '__all__' AND filial = N'${filial}')\n    )\n),\nlatest AS (\n  SELECT\n    model_name,\n    week_start,\n    v.seg,\n    v.ord,\n    v.val\n  FROM base\n  CROSS APPLY (VALUES\n    (N'Соглашения', 1, agreement_share_lift_pp),\n    (N'Претензии', 2, pretension_share_lift_pp),\n    (N'ФУ', 3, fu_share_lift_pp),\n    (N'Суд', 4, court_share_lift_pp)\n  ) v(seg, ord, val)\n  WHERE rn = 1\n    AND val IS NOT NULL\n)\nSELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  model_name + N' | ' + seg AS metric,\n  CAST(ROUND(CAST(val AS DECIMAL(9,2)), 2) AS FLOAT) AS [value]\nFROM latest\nORDER BY model_name, ord",
           "editorMode": "code",
           "rawQuery": true
         }
       ],
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull"
-          ],
-          "sortBy": "Last *",
-          "sortDesc": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
       "fieldConfig": {
         "defaults": {
           "unit": "suffix: п.п.",
           "decimals": 2,
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 5
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
           }
-        }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
       }
     },
     {
       "id": 26,
-      "title": "Соглашения без инструментов: gap model − control по датам пересчёта, п.п.",
-      "description": "Насколько в model доля соглашений без применённого инструмента доплаты отличается от control. Считаются инциденты, где «Иные затраты» = 0. Только основная модель (main), model и control — по «РезультатПроверки» (−100 = control); в числителе инциденты с соглашением, в знаменателе все инциденты сегмента; инструмент считается применённым при «Иные затраты» > 0. На графике только gap в п.п., по линии на филиал; в тултипе доли control и model и сам gap. Свод «(все)» не входит, даты пересчёта без доли не рисуются.",
-      "type": "timeseries",
+      "title": "Соглашения без инструментов: gap model − control (последний пересчёт), п.п.",
+      "description": "Последний пересчёт по филиалам: разница долей соглашений без применённого инструмента («Иные затраты» = 0) model − control в процентных пунктах. В подписи — модель и филиал. При выборе «Все» показаны все филиалы.",
+      "type": "stat",
       "gridPos": {
-        "h": 8,
+        "h": 6,
         "w": 24,
         "x": 0,
-        "y": 127
+        "y": 124
       },
       "datasource": {
         "type": "mssql",
@@ -1010,119 +1018,43 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(f.week_start AS DATETIME2) AS [time],\n  v.metric,\n  CAST(v.val AS FLOAT) AS [value]\nFROM [agrafana].[Querulus_FinEffect] f\nCROSS APPLY (VALUES\n  (f.filial + N' | control', f.agr_control_pct),\n  (f.filial + N' | model', f.agr_model_pct),\n  (f.filial + N' | gap', f.agr_model_pct - f.agr_control_pct)\n) v(metric, val)\nWHERE f.slot = N'main'\n  AND f.stem IN (${model:sqlstring})\n  AND f.filial <> N'(все)'\n  AND f.agr_control_pct IS NOT NULL\n  AND f.agr_model_pct IS NOT NULL\n  AND ('${filial}' = '__all__' OR f.filial = N'${filial}')\nORDER BY 1, 2",
+          "rawSql": "WITH base AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS model_name,\n    stem,\n    filial,\n    week_start,\n    agr_control_pct,\n    agr_model_pct,\n    ROW_NUMBER() OVER (\n      PARTITION BY stem, filial\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND filial <> N'(все)'\n    AND agr_control_pct IS NOT NULL\n    AND agr_model_pct IS NOT NULL\n    AND ('${filial}' = '__all__' OR filial = N'${filial}')\n),\nlatest AS (\n  SELECT\n    model_name,\n    filial,\n    week_start,\n    CAST(ROUND(CAST(agr_model_pct AS DECIMAL(9,2)) - CAST(agr_control_pct AS DECIMAL(9,2)), 2) AS FLOAT) AS gap_pp\n  FROM base\n  WHERE rn = 1\n)\nSELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  model_name + N' | ' + filial AS metric,\n  gap_pp AS [value]\nFROM latest\nORDER BY gap_pp DESC, metric",
           "editorMode": "code",
           "rawQuery": true
         }
       ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: п.п.",
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
       "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
+        "reduceOptions": {
           "calcs": [
             "lastNotNull"
           ],
-          "sortBy": "Last *",
-          "sortDesc": true
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percent",
-          "decimals": 1,
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "fillOpacity": 5,
-            "showPoints": "auto"
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".* \\| control$"
-            },
-            "properties": [
-              {
-                "id": "custom.hideFrom",
-                "value": {
-                  "legend": true,
-                  "tooltip": false,
-                  "viz": false
-                }
-              },
-              {
-                "id": "custom.lineWidth",
-                "value": 0
-              },
-              {
-                "id": "custom.fillOpacity",
-                "value": 0
-              },
-              {
-                "id": "custom.showPoints",
-                "value": "never"
-              },
-              {
-                "id": "custom.axisPlacement",
-                "value": "hidden"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".* \\| model$"
-            },
-            "properties": [
-              {
-                "id": "custom.hideFrom",
-                "value": {
-                  "legend": true,
-                  "tooltip": false,
-                  "viz": false
-                }
-              },
-              {
-                "id": "custom.lineWidth",
-                "value": 0
-              },
-              {
-                "id": "custom.fillOpacity",
-                "value": 0
-              },
-              {
-                "id": "custom.showPoints",
-                "value": "never"
-              },
-              {
-                "id": "custom.axisPlacement",
-                "value": "hidden"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".* \\| gap$"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "suffix: п.п."
-              },
-              {
-                "id": "decimals",
-                "value": 1
-              }
-            ]
-          }
-        ]
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
       }
     },
     {
@@ -1134,7 +1066,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 135
+        "y": 130
       },
       "datasource": {
         "type": "mssql",
@@ -1165,7 +1097,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 153
+        "y": 146
       },
       "datasource": {
         "type": "mssql",
@@ -1189,14 +1121,14 @@
     },
     {
       "id": 27,
-      "title": "Доля соглашений: gap model − control по датам пересчёта, п.п.",
-      "description": "Насколько в model общая доля соглашений отличается от control. В отличие от соседнего графика, здесь все соглашения, и с инструментами доплаты, и без. Только основная модель (main), model и control — по «РезультатПроверки» (−100 = control). На графике только gap в п.п., по линии на филиал; в тултипе доли control и model и сам gap. Свод «(все)» не входит, даты пересчёта без доли не рисуются.",
-      "type": "timeseries",
+      "title": "Доля соглашений: gap model − control (последний пересчёт), п.п.",
+      "description": "Последний пересчёт по филиалам: разница общей доли соглашений model − control в процентных пунктах. В подписи — модель и филиал. При выборе «Все» показаны все филиалы.",
+      "type": "stat",
       "gridPos": {
-        "h": 8,
+        "h": 6,
         "w": 24,
         "x": 0,
-        "y": 145
+        "y": 140
       },
       "datasource": {
         "type": "mssql",
@@ -1206,119 +1138,43 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(f.week_start AS DATETIME2) AS [time],\n  v.metric,\n  CAST(v.val AS FLOAT) AS [value]\nFROM [agrafana].[Querulus_FinEffect] f\nCROSS APPLY (VALUES\n  (f.filial + N' | control', f.agreement_share_control),\n  (f.filial + N' | model', f.agreement_share_model),\n  (f.filial + N' | gap', f.agreement_share_model - f.agreement_share_control)\n) v(metric, val)\nWHERE f.slot = N'main'\n  AND f.stem IN (${model:sqlstring})\n  AND f.filial <> N'(все)'\n  AND f.agreement_share_control IS NOT NULL\n  AND f.agreement_share_model IS NOT NULL\n  AND ('${filial}' = '__all__' OR f.filial = N'${filial}')\nORDER BY 1, 2",
+          "rawSql": "WITH base AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS model_name,\n    stem,\n    filial,\n    week_start,\n    agreement_share_control,\n    agreement_share_model,\n    ROW_NUMBER() OVER (\n      PARTITION BY stem, filial\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND filial <> N'(все)'\n    AND agreement_share_control IS NOT NULL\n    AND agreement_share_model IS NOT NULL\n    AND ('${filial}' = '__all__' OR filial = N'${filial}')\n),\nlatest AS (\n  SELECT\n    model_name,\n    filial,\n    week_start,\n    CAST(ROUND(CAST(agreement_share_model AS DECIMAL(9,2)) - CAST(agreement_share_control AS DECIMAL(9,2)), 2) AS FLOAT) AS gap_pp\n  FROM base\n  WHERE rn = 1\n)\nSELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  model_name + N' | ' + filial AS metric,\n  gap_pp AS [value]\nFROM latest\nORDER BY gap_pp DESC, metric",
           "editorMode": "code",
           "rawQuery": true
         }
       ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: п.п.",
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
       "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
+        "reduceOptions": {
           "calcs": [
             "lastNotNull"
           ],
-          "sortBy": "Last *",
-          "sortDesc": true
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percent",
-          "decimals": 1,
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "fillOpacity": 5,
-            "showPoints": "auto"
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".* \\| control$"
-            },
-            "properties": [
-              {
-                "id": "custom.hideFrom",
-                "value": {
-                  "legend": true,
-                  "tooltip": false,
-                  "viz": false
-                }
-              },
-              {
-                "id": "custom.lineWidth",
-                "value": 0
-              },
-              {
-                "id": "custom.fillOpacity",
-                "value": 0
-              },
-              {
-                "id": "custom.showPoints",
-                "value": "never"
-              },
-              {
-                "id": "custom.axisPlacement",
-                "value": "hidden"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".* \\| model$"
-            },
-            "properties": [
-              {
-                "id": "custom.hideFrom",
-                "value": {
-                  "legend": true,
-                  "tooltip": false,
-                  "viz": false
-                }
-              },
-              {
-                "id": "custom.lineWidth",
-                "value": 0
-              },
-              {
-                "id": "custom.fillOpacity",
-                "value": 0
-              },
-              {
-                "id": "custom.showPoints",
-                "value": "never"
-              },
-              {
-                "id": "custom.axisPlacement",
-                "value": "hidden"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".* \\| gap$"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "suffix: п.п."
-              },
-              {
-                "id": "decimals",
-                "value": 1
-              }
-            ]
-          }
-        ]
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
       }
     }
   ],
