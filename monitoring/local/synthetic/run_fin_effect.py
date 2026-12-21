@@ -22,10 +22,10 @@ from pipeline.fin_effect import (  # noqa: E402
     FinEffectJob,
     _finalize_wide,
     build_wide_frame,
-    compute_fin_effect_weekly,
+    compute_fin_effect_snapshot,
 )
 from pipeline.settings import load_settings  # noqa: E402
-from pipeline.write_sql import get_engine, write_append_guarded  # noqa: E402
+from pipeline.write_sql import get_engine, write_replace_weeks  # noqa: E402
 from querulus.fin_effect.excel_monitoring import (  # noqa: E402
     RESULT_OUT_OF_MODEL,
 )
@@ -196,7 +196,7 @@ def main() -> int:
             )
         )
 
-    results = [compute_fin_effect_weekly(job) for job in jobs]
+    results = [compute_fin_effect_snapshot(job) for job in jobs]
     frames = [build_wide_frame(res) for res in results]
     wide = (
         pd.concat(frames, ignore_index=True)
@@ -208,12 +208,13 @@ def main() -> int:
         logger.warning("Empty fin_effect wide report")
         return 0
     engine = get_engine(settings.grafana_sqlalchemy_url)
-    n = write_append_guarded(
+    n = write_replace_weeks(
         wide,
         engine=engine,
         table=settings.table_fin_effect,
         schema=settings.schema,
-        guard_cols=["week_start", "stem", "slot", "filial"],
+        key_cols=["stem", "slot", "filial"],
+        week_col="week_start",
     )
     logger.info(
         "local synthetic fin_effect done || rows=%s || (все)=%s",

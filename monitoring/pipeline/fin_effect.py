@@ -11,6 +11,8 @@
 Расчёт — пакет ``querulus.fin_effect`` (ITT / coverage / annual / paths).
 
 Зерно wide-таблицы: (week_start, stem, slot, filial)
+  week_start — дата пересчёта; каждый прогон заново считает всё окно
+               pilot_start…as_of и перезаписывает снимок этой даты
   filial='(все)' → ITT / annual_* / overall coverage / path lifts
   filial=<имя>  → coverage + ITT (стратификация) + n_control + path shares
                   + instruments attn; annual_* остаются NULL (сеть)
@@ -29,7 +31,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import text
 
 _PIPELINE_ROOT = Path(__file__).resolve().parent
 if str(_PIPELINE_ROOT) not in sys.path:
@@ -44,7 +45,7 @@ if _QUERULUS_SRC.is_dir() and str(_QUERULUS_SRC) not in sys.path:
 
 from pipeline.db import connect_oisuu  # noqa: E402
 from pipeline.settings import Settings, load_settings  # noqa: E402
-from pipeline.write_sql import get_engine, write_append_guarded  # noqa: E402
+from pipeline.write_sql import get_engine, write_replace_weeks  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger("fin_effect")
@@ -194,18 +195,24 @@ class FinEffectRunConfig:
 
 @dataclass(frozen=True)
 class FinEffectComputeResult:
-    """Недельный финэффект + доля model по филиалам + доли путей + attn."""
+    """Снимок финэффекта + coverage/пути/инструменты по филиалам."""
 
-    weekly: pd.DataFrame
+    snapshot: pd.DataFrame
     coverage_by_filial: pd.DataFrame
     path_shares: pd.DataFrame
     instruments_attention: pd.DataFrame
 
 
-def compute_fin_effect_weekly(
+def _retro_as_of_default() -> str:
+    from querulus.fin_effect.excel_monitoring import RETRO_AS_OF_DEFAULT
+
+    return RETRO_AS_OF_DEFAULT
+
+
+def compute_fin_effect_snapshot(
     job: FinEffectJob, **kwargs: Any
 ) -> FinEffectComputeResult:
-    """Понедельный ряд ITT/Yult + coverage по филиалам + path/attn снимки."""
+    """Актуальный расчёт за окно pilot_start…as_of на дату пересчёта."""
     from querulus.fin_effect.monitoring_report import FORMULA_VERSION
     from querulus.fin_effect.monitoring_snapshots import (
         PILOT_START_DEFAULT,
@@ -213,30 +220,40 @@ def compute_fin_effect_weekly(
     )
 
     pilot_start = job.pilot_start or PILOT_START_DEFAULT
+    as_of = (
+        pd.Timestamp(job.as_of).normalize()
+        if job.as_of is not None
+        else pd.Timestamp.today().normalize()
+    )
+    retro_as_of = job.retro_as_of or _retro_as_of_default()
     params = {
         "pilot_start": pilot_start,
-        "as_of": job.as_of,
-        "retro_as_of": job.retro_as_of,
+        "as_of": as_of,
+        "retro_as_of": retro_as_of,
         "bootstrap_iterations": 0,
         "bootstrap_compliance_iterations": 0,
         "bootstrap_n_jobs": 1,
-        "min_rows": 50,
+        "min_rows": 0,
+        "week_ends": [as_of],
     }
     params.update(kwargs)
     logger.info(
-        "fin_effect via querulus || stem=%s || formula=%s || pilot_start=%s",
+        "fin_effect snapshot via querulus || stem=%s || formula=%s "
+        "|| pilot_start=%s || as_of=%s || retro_as_of=%s",
         job.stem,
         FORMULA_VERSION,
         pilot_start,
+        as_of.date().isoformat(),
+        retro_as_of,
     )
     series = run_weekly_monitoring_series(
         job.monitoring_df,
         job.retro_df,
         **params,
     )
-    _log_weekly_status(series.weekly, stem=job.stem)
+    _log_snapshot_status(series.weekly, stem=job.stem)
     label = job.model_label or job.stem
-    weekly = _weekly_frame(
+    snapshot = _snapshot_frame(
         series.weekly,
         stem=job.stem,
         model_label=label,
@@ -279,7 +296,7 @@ def compute_fin_effect_weekly(
         formula_version=FORMULA_VERSION,
     )
     return FinEffectComputeResult(
-        weekly=weekly,
+        snapshot=snapshot,
         coverage_by_filial=coverage_filial,
         path_shares=path_shares,
         instruments_attention=instruments_attention,
@@ -287,13 +304,13 @@ def compute_fin_effect_weekly(
 
 
 def build_wide_frame(result: FinEffectComputeResult) -> pd.DataFrame:
-    """Merge weekly + filial coverage + paths + attn → one wide table."""
+    """Merge snapshot + filial coverage + paths + attn → one wide table."""
     keys = ["week_start", "stem", "slot", "filial"]
-    weekly = result.weekly.copy()
+    weekly = result.snapshot.copy()
     if weekly.empty:
-        raise RuntimeError("fin_effect weekly: no ok rows for wide report")
+        raise RuntimeError("fin_effect snapshot: no ok rows for wide report")
     if "status" in weekly.columns and weekly["status"].ne("ok").any():
-        raise RuntimeError("fin_effect weekly: unsuccessful financial rows")
+        raise RuntimeError("fin_effect snapshot: unsuccessful financial rows")
     for column in ("itt", "net"):
         if (
             column not in weekly
@@ -302,7 +319,8 @@ def build_wide_frame(result: FinEffectComputeResult) -> pd.DataFrame:
             .all()
         ):
             raise RuntimeError(
-                f"fin_effect weekly: invalid financial placeholder ({column})"
+                "fin_effect snapshot: invalid financial placeholder "
+                f"({column})"
             )
     weekly["filial"] = FILIAL_ALL
     if "n_control" not in weekly.columns:
@@ -406,30 +424,30 @@ def _finalize_wide(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def _log_weekly_status(weekly: pd.DataFrame, *, stem: str) -> None:
-    """Статусы недельных срезов: без ok-недель нет строк filial='(все)'."""
-    if weekly.empty or "status" not in weekly.columns:
+def _log_snapshot_status(snapshot: pd.DataFrame, *, stem: str) -> None:
+    """Статус снимка: без ok-строки нет данных filial='(все)'."""
+    if snapshot.empty or "status" not in snapshot.columns:
         logger.warning(
-            "fin_effect weekly: пустой ряд срезов для stem=%s", stem
+            "fin_effect snapshot: пустой ряд срезов для stem=%s", stem
         )
         return
-    counts = weekly["status"].value_counts().to_dict()
-    logger.info("fin_effect weekly statuses || stem=%s || %s", stem, counts)
-    bad = weekly.loc[weekly["status"].ne("ok")]
+    counts = snapshot["status"].value_counts().to_dict()
+    logger.info("fin_effect snapshot statuses || stem=%s || %s", stem, counts)
+    bad = snapshot.loc[snapshot["status"].ne("ok")]
     if bad.empty:
         return
     tail = bad[["week_end", "status", "n_rows", "reason"]].tail(5)
     logger.warning(
-        "fin_effect weekly: %s из %s срезов не ok "
+        "fin_effect snapshot: %s из %s срезов не ok "
         "для stem=%s, последние:\\n%s",
         len(bad),
-        len(weekly),
+        len(snapshot),
         stem,
         tail.to_string(index=False),
     )
 
 
-def _weekly_frame(
+def _snapshot_frame(
     weekly: pd.DataFrame,
     *,
     stem: str,
@@ -437,13 +455,13 @@ def _weekly_frame(
     formula_version: str,
 ) -> pd.DataFrame:
     if weekly.empty:
-        raise RuntimeError(f"fin_effect weekly: no ok rows for stem={stem}")
+        raise RuntimeError(f"fin_effect snapshot: no ok rows for stem={stem}")
 
     ok = weekly
     if "status" in weekly.columns:
         ok = weekly.loc[weekly["status"].eq("ok")].copy()
     if ok.empty:
-        raise RuntimeError(f"fin_effect weekly: no ok rows for stem={stem}")
+        raise RuntimeError(f"fin_effect snapshot: no ok rows for stem={stem}")
 
     week_col = "week_end" if "week_end" in ok.columns else "snapshot_at"
     n_rows = pd.to_numeric(ok.get("n_rows"), errors="coerce")
@@ -720,59 +738,16 @@ def _read_run_config() -> FinEffectRunConfig:
     pilot_start = (
         os.environ.get("FIN_EFFECT_PILOT_START") or _pilot_start_default()
     )
+    retro_as_of = (
+        os.environ.get("FIN_EFFECT_RETRO_AS_OF") or _retro_as_of_default()
+    )
     return FinEffectRunConfig(
         stems=stems,
         labels=labels,
         pilot_start=pilot_start,
         as_of=os.environ.get("FIN_EFFECT_AS_OF") or None,
-        retro_as_of=os.environ.get("FIN_EFFECT_RETRO_AS_OF") or None,
+        retro_as_of=retro_as_of,
     )
-
-
-def _week_key(value: Any) -> str:
-    try:
-        return pd.Timestamp(value).date().isoformat()
-    except (TypeError, ValueError):
-        return str(value)
-
-
-def _existing_fin_weeks(
-    engine: Any, settings: Settings
-) -> set[tuple[str, str, str]]:
-    """Уже записанные (week_start, stem, slot) — frozen-недели не считаем."""
-    sql = text(
-        f"SELECT DISTINCT [week_start], [stem], [slot] "
-        f"FROM [{settings.schema}].[{settings.table_fin_effect}]"
-    )
-    try:
-        df = pd.read_sql(sql, con=engine)
-    except Exception as exc:  # noqa: BLE001 — таблицу создаёт ensure_monitoring_tables
-        logger.warning("fin_effect: существующие недели недоступны (%s)", exc)
-        return set()
-    if df.empty:
-        return set()
-    return {
-        (_week_key(row["week_start"]), str(row["stem"]), str(row["slot"]))
-        for _, row in df.iterrows()
-    }
-
-
-def _missing_week_ends(
-    *,
-    stem: str,
-    pilot_start: str,
-    as_of: str | None,
-    existing: set[tuple[str, str, str]],
-) -> list[pd.Timestamp]:
-    from querulus.fin_effect.monitoring_snapshots import weekly_week_ends
-
-    have = {
-        week
-        for week, row_stem, slot in existing
-        if row_stem == stem and slot == FIN_EFFECT_SLOT
-    }
-    target = weekly_week_ends(pilot_start=pilot_start, as_of=as_of)
-    return [week for week in target if week.date().isoformat() not in have]
 
 
 def _load_monitoring_vitrina(
@@ -844,7 +819,7 @@ def load_fin_effect_jobs(
 
 
 def main() -> int:
-    """Точка входа: новые недели → wide append в Motor (frozen не трогаем)."""
+    """Точка входа: пересчёт всего окна → снимок на дату пересчёта."""
     settings = load_settings()
     logger.info(
         "fin_effect ← OISUU vittrina + Hive/file retro → %s.%s",
@@ -853,50 +828,10 @@ def main() -> int:
     )
     config = _read_run_config()
     engine = get_engine(settings.grafana_sqlalchemy_url)
-    existing = _existing_fin_weeks(engine, settings)
-    missing_by_stem = {
-        stem: _missing_week_ends(
-            stem=stem,
-            pilot_start=config.pilot_start,
-            as_of=config.as_of,
-            existing=existing,
-        )
-        for stem in config.stems
-    }
-    if not any(missing_by_stem.values()):
-        logger.info(
-            "fin_effect no new weeks || stems=%s || pilot_start=%s "
-            "|| as_of=%s",
-            list(config.stems),
-            config.pilot_start,
-            config.as_of,
-        )
-        return 0
-
     jobs = load_fin_effect_jobs(settings, config=config)
     frames: list[pd.DataFrame] = []
     for job in jobs:
-        missing = missing_by_stem.get(job.stem)
-        if missing is None:
-            missing = _missing_week_ends(
-                stem=job.stem,
-                pilot_start=job.pilot_start or config.pilot_start,
-                as_of=job.as_of,
-                existing=existing,
-            )
-        if not missing:
-            logger.info(
-                "fin_effect skip frozen || stem=%s || no new weeks", job.stem
-            )
-            continue
-        logger.info(
-            "fin_effect missing weeks || stem=%s || n=%s || %s → %s",
-            job.stem,
-            len(missing),
-            missing[0].date().isoformat(),
-            missing[-1].date().isoformat(),
-        )
-        result = compute_fin_effect_weekly(job, week_ends=missing)
+        result = compute_fin_effect_snapshot(job)
         frames.append(build_wide_frame(result))
     wide = (
         pd.concat(frames, ignore_index=True)
@@ -905,26 +840,30 @@ def main() -> int:
     )
     wide = _finalize_wide(wide)
     if wide.empty:
-        raise RuntimeError("Empty fin_effect wide report: no ok weekly rows")
+        raise RuntimeError("Empty fin_effect snapshot: no ok rows")
 
-    # Записанные недели заморожены: добавляем только новые ключи guard.
-    # Новая доплата/убыток в прошлом не меняет прошлые недели.
-    n = write_append_guarded(
+    # Снимок пересчитывается за всё окно; повторный прогон в ту же дату
+    # перезаписывает строки этой даты, прошлые даты не трогаем.
+    n = write_replace_weeks(
         wide,
         engine=engine,
         table=settings.table_fin_effect,
         schema=settings.schema,
-        guard_cols=["week_start", "stem", "slot", "filial"],
+        key_cols=["stem", "slot", "filial"],
+        week_col="week_start",
     )
     formula = str(wide["formula_version"].iloc[0])
     n_all = int((wide["filial"] == FILIAL_ALL).sum())
     n_fil = int((wide["filial"] != FILIAL_ALL).sum())
     logger.info(
-        "fin_effect done || rows=%s || filial=(все):%s other:%s || formula=%s",
+        "fin_effect done || rows=%s || filial=(все):%s other:%s || formula=%s "
+        "|| as_of=%s || retro_as_of=%s",
         n,
         n_all,
         n_fil,
         formula,
+        wide["week_start"].max(),
+        config.retro_as_of,
     )
     return 0
 

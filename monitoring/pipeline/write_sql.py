@@ -348,10 +348,10 @@ def write_replace_weeks(
     key_cols: list[str],
     week_col: str,
 ) -> int:
-    """Перезаписать недельные срезы по ключам (DELETE + INSERT).
+    """Перезаписать срезы по ключам (DELETE + INSERT).
 
-    Только явный backfill по запросу: штатный пайплайн пишет append-guard и
-    прошлые недели финэффекта не пересчитывает. Удаляются только
+    fin_effect пересчитывает всё окно на дату пересчёта и перезаписывает
+    строки этой даты; прошлые даты не трогаются. Удаляются только
     (key_cols, week_col)-пары, которые есть в ``df``.
     """
     ensure_monitoring_tables(engine, schema=schema)

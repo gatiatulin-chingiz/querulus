@@ -21,7 +21,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Мониторинг модели «Сутяжность» (Querulus): падения при расчёте, сдвиг данных и деньги.\n\nСверху вниз четыре блока. «Ошибки» — когда модель падала. «Датадрифт» — насколько свежие данные разошлись с обучающими. «Финэффект» — сколько модель экономит и какая часть потока уходит в неё. Последний блок сравнивает model и control: как меняется путь убытка и как часто назначаются инструменты доплаты.\n\nФильтры. «Модель» действует на весь дашборд, можно выбрать несколько. «Трек» относится только к датадрифту: input — сырой запрос в ОИСУУ, model_output — ответ модели. «Филиал» работает в «Доле потока» и в четвёртом блоке.\n\nГрафики читаются слева направо: крайняя правая точка — последний расчёт. Период в правом верхнем углу обрезает линии и столбики, таблицы от него не зависят и показывают всё накопленное (у них свои лимиты: топ-50, топ-200, последний срез). Цвета дрифта: зелёный — сдвига нет, жёлтый — заметный (PSI от 0.1), красный — сильный (PSI от 0.3). PSI — индекс сдвига: 0 значит «как при обучении», чем больше, тем сильнее разошлись данные. «п.п.» — процентные пункты, простая разница двух процентов: 5% → 7% это +2 п.п. Годовые суммы — оценка «если так будет год», а не факт кассы."
+        "content": "Мониторинг модели «Сутяжность» (Querulus): падения при расчёте, сдвиг данных и деньги.\n\nСверху вниз четыре блока. «Ошибки» — когда модель падала. «Датадрифт» — насколько свежие данные разошлись с обучающими. «Финэффект» — сколько модель экономит и какая часть потока уходит в неё. Последний блок сравнивает model и control: как меняется путь убытка и как часто назначаются инструменты доплаты.\n\nФильтры. «Модель» действует на весь дашборд, можно выбрать несколько. «Трек» относится только к датадрифту: input — сырой запрос в ОИСУУ, model_output — ответ модели. «Филиал» работает в «Доле потока» и в четвёртом блоке.\n\nНа линейных графиках крайняя правая точка — последний пересчёт; в «Финэффекте» итоговые цифры — карточки последнего пересчёта. Период в правом верхнем углу обрезает линии и столбики, таблицы от него не зависят и показывают всё накопленное (у них свои лимиты: топ-50, топ-200, последний срез). Цвета дрифта: зелёный — сдвига нет, жёлтый — заметный (PSI от 0.1), красный — сильный (PSI от 0.3). PSI — индекс сдвига: 0 значит «как при обучении», чем больше, тем сильнее разошлись данные. «п.п.» — процентные пункты, простая разница двух процентов: 5% → 7% это +2 п.п. Годовые суммы — оценка «если так будет год», а не факт кассы."
       },
       "transparent": true
     },
@@ -365,26 +365,26 @@
       "title": "",
       "transparent": true,
       "gridPos": {
-        "h": 20,
+        "h": 8,
         "w": 24,
         "x": 0,
         "y": 72
       },
       "options": {
         "mode": "markdown",
-        "content": "Деньги. Сравниваются две группы убытков: model, куда убыток попал, и control, куда не попал. Главная цифра — ITT: сколько рублей в среднем модель экономит или теряет на одном убытке по сравнению с control.\n\nРаботает только основная модель (слот main), у второй модели финэффекта нет. Каждая точка — накопительный итог: все заявления с начала пилота (20.04.2026) по дату точки, поэтому соседние точки похожи. Неделя не появляется, если данных мало (меньше 50 заявлений) или расчёт не удался. В расчёт входят убытки с оценкой модели 0, 1 или −100.\n\nГодовые суммы — оценки «если так будет год», а не факт кассы: в них заложены методика, сезонность и поправка на сеть. Срез «(все)» — свод по всем филиалам, годовые сценарии есть только в нём. Отрицательный ITT — не поломка графика, а сигнал, что модель пока дороже control.\n\nНа графиках: ITT на один убыток (рост — лучше), доля потока в модель (50% значит половина убытков филиала ушла в модель), эффект за период работы модели (ITT × убытки в модели), годовые сценарии на пилоте 50/50 и 100%, по всей сети 50/50 и 100%, и потолок без участия людей (100% выполнение рекомендаций). Внизу сводная таблица по неделям: убытки, эффект и все годовые сценарии."
+        "content": "Деньги. Сравниваются две группы убытков: model, куда убыток попал, и control, куда не попал. Главная цифра — ITT: сколько рублей в среднем модель экономит или теряет на одном убытке по сравнению с control.\n\nРаботает только основная модель (слот main), у второй модели финэффекта нет. При каждом запуске (еженедельно по понедельникам) заново пересчитывается весь период с начала пилота (20.04.2026) по дату пересчёта на актуальных данных витрины и сохраняется снимок на эту дату; повторный запуск в тот же день перезаписывает снимок. Порог «меньше 50 заявлений» здесь не нужен: считается один общий срез за всё окно, а не отдельные недели. В расчёт входят убытки с оценкой модели 0, 1 или −100.\n\nКарточки показывают последний снимок: ITT на один убыток (рост — лучше), эффект за период работы модели (ITT × убытки в модели), годовые сценарии на пилоте 50/50 и 100%, по всей сети 50/50 и 100%, и потолок без участия людей (100% выполнение рекомендаций). Рядом график доли потока в модель: 50% значит половина убытков филиала ушла в модель; точки — даты пересчёта, линия — филиал.\n\nГодовые суммы — оценки «если так будет год», а не факт кассы: в них заложены методика, сезонность и поправка на сеть. Срез «(все)» — свод по всем филиалам, годовые сценарии есть только в нём. Отрицательный ITT — не поломка, а сигнал, что модель пока дороже control. Внизу сводная таблица последнего пересчёта по моделям."
       }
     },
     {
       "id": 9,
       "title": "Эффект на 1 убыток (ITT), ₽",
-      "description": "Средняя экономия на один убыток (ITT) в рублях, сравнение с control. Только основная модель (main), свод «(все)», накопительно с начала пилота 20.04.2026. Недель с числом заявлений меньше 50 здесь нет. Минус значит, что модель пока дороже control. Годовые суммы на соседних графиках — оценки, а не факт кассы.",
-      "type": "timeseries",
+      "description": "Средняя экономия на один убыток (ITT) в рублях, сравнение с control. Только основная модель (main), свод «(все)». Карточка показывает последний пересчёт на дату из week_start: всё окно с начала пилота 20.04.2026 по дату пересчёта заново считается на актуальных данных. Минус значит, что модель пока дороже control. Годовые суммы на соседних карточках — оценки, а не факт кассы.",
+      "type": "stat",
       "gridPos": {
         "h": 7,
         "w": 12,
         "x": 0,
-        "y": 92
+        "y": 80
       },
       "datasource": {
         "type": "mssql",
@@ -394,7 +394,7 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  stem AS metric,\n  CAST(itt AS FLOAT) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nORDER BY 1, 2",
+          "rawSql": "WITH latest AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS metric,\n    week_start,\n    CAST(itt AS FLOAT) AS [value],\n    ROW_NUMBER() OVER (\n      PARTITION BY stem\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND filial = N'(все)'\n)\nSELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  metric,\n  [value]\nFROM latest\nWHERE rn = 1\nORDER BY metric",
           "editorMode": "code",
           "rawQuery": true
         }
@@ -402,20 +402,51 @@
       "fieldConfig": {
         "defaults": {
           "unit": "currencyRUB",
-          "decimals": 2
-        }
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
       }
     },
     {
       "id": 11,
       "title": "Доля потока в модель",
-      "description": "Какая часть убытков пилотного филиала реально ушла в модель: 50% значит половина потока. Только основная модель, накопительно с начала пилота, каждая линия — филиал. «All» показывает все филиалы сразу; пока в филиале нет данных, линии нет.",
+      "description": "Какая часть убытков пилотного филиала реально ушла в модель: 50% значит половина потока. Только основная модель, накопительно с начала пилота на дату пересчёта; точки — даты пересчёта, каждая линия — филиал. «All» показывает все филиалы сразу; пока в филиале нет данных, линии нет.",
       "type": "timeseries",
       "gridPos": {
         "h": 7,
         "w": 12,
         "x": 12,
-        "y": 92
+        "y": 80
       },
       "datasource": {
         "type": "mssql",
@@ -440,13 +471,13 @@
     {
       "id": 10,
       "title": "Эффект за период работы модели (50/50)",
-      "description": "Экономия за всё время наблюдения: ITT × число убытков, попавших в модель. Только основная модель, свод «(все)»; ряд накопительный, поэтому значение растёт по мере наблюдений. Оценка в млн ₽, а не факт кассы.",
-      "type": "timeseries",
+      "description": "Экономия за всё время наблюдения: ITT × число убытков, попавших в модель. Только основная модель, свод «(все)». Карточка показывает последний пересчёт за всё окно с начала пилота по дату пересчёта на актуальных данных. Оценка в млн ₽, а не факт кассы.",
+      "type": "stat",
       "gridPos": {
         "h": 7,
         "w": 8,
         "x": 0,
-        "y": 99
+        "y": 87
       },
       "datasource": {
         "type": "mssql",
@@ -456,7 +487,7 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  stem AS metric,\n  ROUND(CAST(annual_window_yult / 1000000.0 AS FLOAT), 2) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nORDER BY 1, 2",
+          "rawSql": "WITH latest AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS metric,\n    week_start,\n    ROUND(CAST(annual_window_yult / 1000000.0 AS FLOAT), 2) AS [value],\n    ROW_NUMBER() OVER (\n      PARTITION BY stem\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND filial = N'(все)'\n)\nSELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  metric,\n  [value]\nFROM latest\nWHERE rn = 1\nORDER BY metric",
           "editorMode": "code",
           "rawQuery": true
         }
@@ -464,20 +495,51 @@
       "fieldConfig": {
         "defaults": {
           "unit": "suffix: млн ₽",
-          "decimals": 2
-        }
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
       }
     },
     {
       "id": 14,
       "title": "Годовой эффект на пилоте 50/50",
-      "description": "Прогноз на год, если сохранить текущую долю потока: ITT × доля потока × годовой объём пилотных филиалов, с поправкой на сезонность. Только основная модель, свод «(все)». Цифра изменится вместе с долей потока; фактом кассы она не является.",
-      "type": "timeseries",
+      "description": "Прогноз на год, если сохранить текущую долю потока: ITT × доля потока × годовой объём пилотных филиалов, с поправкой на сезонность. Только основная модель, свод «(все)». Карточка — последний пересчёт за всё окно; фактом кассы она не является.",
+      "type": "stat",
       "gridPos": {
         "h": 7,
         "w": 8,
         "x": 8,
-        "y": 99
+        "y": 87
       },
       "datasource": {
         "type": "mssql",
@@ -487,7 +549,7 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  stem AS metric,\n  ROUND(CAST(annual_pilot_current_yult / 1000000.0 AS FLOAT), 2) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nORDER BY 1, 2",
+          "rawSql": "WITH latest AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS metric,\n    week_start,\n    ROUND(CAST(annual_pilot_current_yult / 1000000.0 AS FLOAT), 2) AS [value],\n    ROW_NUMBER() OVER (\n      PARTITION BY stem\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND filial = N'(все)'\n)\nSELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  metric,\n  [value]\nFROM latest\nWHERE rn = 1\nORDER BY metric",
           "editorMode": "code",
           "rawQuery": true
         }
@@ -495,20 +557,51 @@
       "fieldConfig": {
         "defaults": {
           "unit": "suffix: млн ₽",
-          "decimals": 2
-        }
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
       }
     },
     {
       "id": 15,
       "title": "Годовой эффект на пилоте (100%)",
-      "description": "Прогноз на год, если весь поток пилотных филиалов направить в модель, без control. Только основная модель, свод «(все)», сезонность учтена. Оценка, а не факт кассы.",
-      "type": "timeseries",
+      "description": "Прогноз на год, если весь поток пилотных филиалов направить в модель, без control. Только основная модель, свод «(все)», сезонность учтена. Карточка — последний пересчёт за всё окно; оценка, а не факт кассы.",
+      "type": "stat",
       "gridPos": {
         "h": 7,
         "w": 8,
         "x": 16,
-        "y": 99
+        "y": 87
       },
       "datasource": {
         "type": "mssql",
@@ -518,7 +611,7 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  stem AS metric,\n  ROUND(CAST(annual_pilot_full_yult / 1000000.0 AS FLOAT), 2) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nORDER BY 1, 2",
+          "rawSql": "WITH latest AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS metric,\n    week_start,\n    ROUND(CAST(annual_pilot_full_yult / 1000000.0 AS FLOAT), 2) AS [value],\n    ROW_NUMBER() OVER (\n      PARTITION BY stem\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND filial = N'(все)'\n)\nSELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  metric,\n  [value]\nFROM latest\nWHERE rn = 1\nORDER BY metric",
           "editorMode": "code",
           "rawQuery": true
         }
@@ -526,20 +619,51 @@
       "fieldConfig": {
         "defaults": {
           "unit": "suffix: млн ₽",
-          "decimals": 2
-        }
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
       }
     },
     {
       "id": 16,
       "title": "Годовой эффект все филиалы (50/50)",
-      "description": "Годовой эффект на всю сеть при текущей доле потока в модель. Только основная модель, свод «(все)», с поправкой на объём и риск непилотных филиалов. Экстраполяция, а не факт кассы.",
-      "type": "timeseries",
+      "description": "Годовой эффект на всю сеть при текущей доле потока в модель. Только основная модель, свод «(все)», с поправкой на объём и риск непилотных филиалов. Карточка — последний пересчёт за всё окно; экстраполяция, а не факт кассы.",
+      "type": "stat",
       "gridPos": {
         "h": 7,
         "w": 8,
         "x": 0,
-        "y": 106
+        "y": 94
       },
       "datasource": {
         "type": "mssql",
@@ -549,7 +673,7 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  stem AS metric,\n  ROUND(CAST(annual_network_current_yult / 1000000.0 AS FLOAT), 2) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nORDER BY 1, 2",
+          "rawSql": "WITH latest AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS metric,\n    week_start,\n    ROUND(CAST(annual_network_current_yult / 1000000.0 AS FLOAT), 2) AS [value],\n    ROW_NUMBER() OVER (\n      PARTITION BY stem\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND filial = N'(все)'\n)\nSELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  metric,\n  [value]\nFROM latest\nWHERE rn = 1\nORDER BY metric",
           "editorMode": "code",
           "rawQuery": true
         }
@@ -557,20 +681,51 @@
       "fieldConfig": {
         "defaults": {
           "unit": "suffix: млн ₽",
-          "decimals": 2
-        }
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
       }
     },
     {
       "id": 17,
       "title": "Годовой эффект все филиалы (100%)",
-      "description": "Годовой эффект на всю сеть, если весь поток отдать модели. Только основная модель, свод «(все)», с поправкой на объём и риск непилотных филиалов. Экстраполяция, а не факт кассы.",
-      "type": "timeseries",
+      "description": "Годовой эффект на всю сеть, если весь поток отдать модели. Только основная модель, свод «(все)», с поправкой на объём и риск непилотных филиалов. Карточка — последний пересчёт за всё окно; экстраполяция, а не факт кассы.",
+      "type": "stat",
       "gridPos": {
         "h": 7,
         "w": 8,
         "x": 8,
-        "y": 106
+        "y": 94
       },
       "datasource": {
         "type": "mssql",
@@ -580,7 +735,7 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  stem AS metric,\n  ROUND(CAST(annual_network_full_yult / 1000000.0 AS FLOAT), 2) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nORDER BY 1, 2",
+          "rawSql": "WITH latest AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS metric,\n    week_start,\n    ROUND(CAST(annual_network_full_yult / 1000000.0 AS FLOAT), 2) AS [value],\n    ROW_NUMBER() OVER (\n      PARTITION BY stem\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND filial = N'(все)'\n)\nSELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  metric,\n  [value]\nFROM latest\nWHERE rn = 1\nORDER BY metric",
           "editorMode": "code",
           "rawQuery": true
         }
@@ -588,20 +743,51 @@
       "fieldConfig": {
         "defaults": {
           "unit": "suffix: млн ₽",
-          "decimals": 2
-        }
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
       }
     },
     {
       "id": 18,
       "title": "Годовой эффект без участия людей",
-      "description": "Потолок эффекта: вся сеть, весь поток в модели, 100% выполнение рекомендаций. Только основная модель, свод «(все)». Гипотетическая оценка, а не факт кассы.",
-      "type": "timeseries",
+      "description": "Потолок эффекта: вся сеть, весь поток в модели, 100% выполнение рекомендаций. Только основная модель, свод «(все)». Карточка — последний пересчёт за всё окно; гипотетическая оценка, а не факт кассы.",
+      "type": "stat",
       "gridPos": {
         "h": 7,
         "w": 8,
         "x": 16,
-        "y": 106
+        "y": 94
       },
       "datasource": {
         "type": "mssql",
@@ -611,7 +797,7 @@
         {
           "refId": "A",
           "format": "time_series",
-          "rawSql": "SELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  stem AS metric,\n  ROUND(CAST(annual_network_full_compliance_yult / 1000000.0 AS FLOAT), 2) AS [value]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nORDER BY 1, 2",
+          "rawSql": "WITH latest AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS metric,\n    week_start,\n    ROUND(CAST(annual_network_full_compliance_yult / 1000000.0 AS FLOAT), 2) AS [value],\n    ROW_NUMBER() OVER (\n      PARTITION BY stem\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND filial = N'(все)'\n)\nSELECT\n  CAST(week_start AS DATETIME2) AS [time],\n  metric,\n  [value]\nFROM latest\nWHERE rn = 1\nORDER BY metric",
           "editorMode": "code",
           "rawQuery": true
         }
@@ -619,8 +805,39 @@
       "fieldConfig": {
         "defaults": {
           "unit": "suffix: млн ₽",
-          "decimals": 2
-        }
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
       }
     },
     {
@@ -631,7 +848,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 113
+        "y": 101
       },
       "datasource": {
         "type": "mssql",
@@ -641,12 +858,12 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "SELECT TOP 100 week_start AS [неделя],\n  model_label AS [модель],\n  stem AS [stem],\n  n_incidents AS [убытков],\n  n_model AS [в model],\n  ROUND(CAST(itt AS FLOAT), 2) AS [эффект на 1 убыток],\n  ROUND(CAST(coverage AS FLOAT), 2) AS [доля в model],\n  ROUND(CAST(annual_window_yult / 1000000.0 AS FLOAT), 2) AS [эффект за период (50/50), млн ₽],\n  ROUND(CAST(annual_pilot_current_yult / 1000000.0 AS FLOAT), 2) AS [год пилот 50/50, млн ₽],\n  ROUND(CAST(annual_pilot_full_yult / 1000000.0 AS FLOAT), 2) AS [год пилот (100%), млн ₽],\n  ROUND(CAST(annual_network_current_yult / 1000000.0 AS FLOAT), 2) AS [год все филиалы (50/50), млн ₽],\n  ROUND(CAST(annual_network_full_yult / 1000000.0 AS FLOAT), 2) AS [год все филиалы (100%), млн ₽],\n  ROUND(CAST(annual_network_full_compliance_yult / 1000000.0 AS FLOAT), 2) AS [год без участия людей, млн ₽],\n  formula_version AS [версия формулы]\nFROM [agrafana].[Querulus_FinEffect]\nWHERE slot = N'main'\n  AND stem IN (${model:sqlstring})\n  AND filial = N'(все)'\nORDER BY week_start DESC, stem",
+          "rawSql": "WITH latest AS (\n  SELECT\n    week_start,\n    model_label,\n    stem,\n    n_incidents,\n    n_model,\n    itt,\n    coverage,\n    annual_window_yult,\n    annual_pilot_current_yult,\n    annual_pilot_full_yult,\n    annual_network_current_yult,\n    annual_network_full_yult,\n    annual_network_full_compliance_yult,\n    formula_version,\n    ROW_NUMBER() OVER (\n      PARTITION BY stem\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND filial = N'(все)'\n)\nSELECT week_start AS [дата пересчёта],\n  model_label AS [модель],\n  stem AS [stem],\n  n_incidents AS [убытков],\n  n_model AS [в model],\n  ROUND(CAST(itt AS FLOAT), 2) AS [эффект на 1 убыток],\n  ROUND(CAST(coverage AS FLOAT), 2) AS [доля в model],\n  ROUND(CAST(annual_window_yult / 1000000.0 AS FLOAT), 2) AS [эффект за период (50/50), млн ₽],\n  ROUND(CAST(annual_pilot_current_yult / 1000000.0 AS FLOAT), 2) AS [год пилот 50/50, млн ₽],\n  ROUND(CAST(annual_pilot_full_yult / 1000000.0 AS FLOAT), 2) AS [год пилот (100%), млн ₽],\n  ROUND(CAST(annual_network_current_yult / 1000000.0 AS FLOAT), 2) AS [год все филиалы (50/50), млн ₽],\n  ROUND(CAST(annual_network_full_yult / 1000000.0 AS FLOAT), 2) AS [год все филиалы (100%), млн ₽],\n  ROUND(CAST(annual_network_full_compliance_yult / 1000000.0 AS FLOAT), 2) AS [год без участия людей, млн ₽],\n  formula_version AS [версия формулы]\nFROM latest\nWHERE rn = 1\nORDER BY model_label, stem",
           "editorMode": "code",
           "rawQuery": true
         }
       ],
-      "description": "Недели подряд: число убытков, эффект на один убыток, доля потока в модель и годовые сценарии. Только основная модель, свод «(все)», последние 100 строк. От выбранного периода не зависит; годовые значения — прогноз.",
+      "description": "Последний пересчёт по каждой модели: дата пересчёта, число убытков за всё окно пилота, эффект на один убыток, доля потока в модель и годовые сценарии. Только основная модель, свод «(все)». От выбранного периода не зависит; годовые значения — прогноз.",
       "fieldConfig": {
         "overrides": [
           {
@@ -703,7 +920,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 121
+        "y": 109
       },
       "collapsed": false,
       "id": 103
@@ -717,23 +934,23 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 122
+        "y": 110
       },
       "options": {
         "mode": "markdown",
-        "content": "Как модель меняет путь убытка: чаще ли дело заканчивается соглашением, реже ли доходит до претензии, ФУ или суда, чаще ли назначаются инструменты доплаты. Везде сравнение model против control, накопительно с начала пилота.\n\nРаботает только основная модель (main). На model и control убытки делятся по «РезультатПроверки»: −100 значит control. Фильтр «Филиал» действует на все три графика. «п.п.» — процентные пункты, простая разница двух процентов: 5% → 7% это +2 п.п.\n\n«Доли путей» — разница model − control по каждому пути. Плюс по соглашениям значит, что в model их доля выше, минус по претензиям, ФУ или суду — что ниже.\n\nДва нижних графика устроены одинаково; под каждым — таблица последнего недельного среза по филиалам: control, model и gap в п.п. На графике только gap, разница model − control в процентных пунктах: первый — по соглашениям без применённого инструмента («Иные затраты» = 0), второй — по общей доле соглашений. В тултипе при наведении видны доли control и model и сам gap по каждому филиалу; серия — филиал. Инструмент определяют только по «Иные затраты» > 0."
+        "content": "Как модель меняет путь убытка: чаще ли дело заканчивается соглашением, реже ли доходит до претензии, ФУ или суда, чаще ли назначаются инструменты доплаты. Везде сравнение model против control, накопительно с начала пилота.\n\nРаботает только основная модель (main). На model и control убытки делятся по «РезультатПроверки»: −100 значит control. Фильтр «Филиал» действует на все три графика. «п.п.» — процентные пункты, простая разница двух процентов: 5% → 7% это +2 п.п.\n\n«Доли путей» — разница model − control по каждому пути. Плюс по соглашениям значит, что в model их доля выше, минус по претензиям, ФУ или суду — что ниже.\n\nДва нижних графика устроены одинаково; под каждым — таблица последнего пересчёта по филиалам: control, model и gap в п.п. На графике только gap, разница model − control в процентных пунктах: первый — по соглашениям без применённого инструмента («Иные затраты» = 0), второй — по общей доле соглашений. В тултипе при наведении видны доли control и model и сам gap по каждому филиалу; серия — филиал. Инструмент определяют только по «Иные затраты» > 0."
       }
     },
     {
       "id": 24,
-      "title": "Доли путей: model − control по неделям, п.п.",
-      "description": "Разница долей путей model − control по неделям, в процентных пунктах. Только основная модель, накопительный срез с начала пилота, фильтр «Филиал». Плюс по соглашениям значит, что в model их доля выше, чем в control; минус по претензиям, ФУ или суду — что ниже.",
+      "title": "Доли путей: model − control по датам пересчёта, п.п.",
+      "description": "Разница долей путей model − control по датам пересчёта, в процентных пунктах. Только основная модель, накопительный срез с начала пилота, фильтр «Филиал». Плюс по соглашениям значит, что в model их доля выше, чем в control; минус по претензиям, ФУ или суду — что ниже.",
       "type": "timeseries",
       "gridPos": {
         "h": 7,
         "w": 24,
         "x": 0,
-        "y": 132
+        "y": 120
       },
       "datasource": {
         "type": "mssql",
@@ -776,14 +993,14 @@
     },
     {
       "id": 26,
-      "title": "Соглашения без инструментов: gap model − control по неделям, п.п.",
-      "description": "Насколько в model доля соглашений без применённого инструмента доплаты отличается от control. Считаются инциденты, где «Иные затраты» = 0. Только основная модель (main), model и control — по «РезультатПроверки» (−100 = control); в числителе инциденты с соглашением, в знаменателе все инциденты сегмента; инструмент считается применённым при «Иные затраты» > 0. На графике только gap в п.п., по линии на филиал; в тултипе доли control и model и сам gap. Свод «(все)» не входит, недели без доли не рисуются.",
+      "title": "Соглашения без инструментов: gap model − control по датам пересчёта, п.п.",
+      "description": "Насколько в model доля соглашений без применённого инструмента доплаты отличается от control. Считаются инциденты, где «Иные затраты» = 0. Только основная модель (main), model и control — по «РезультатПроверки» (−100 = control); в числителе инциденты с соглашением, в знаменателе все инциденты сегмента; инструмент считается применённым при «Иные затраты» > 0. На графике только gap в п.п., по линии на филиал; в тултипе доли control и model и сам gap. Свод «(все)» не входит, даты пересчёта без доли не рисуются.",
       "type": "timeseries",
       "gridPos": {
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 139
+        "y": 127
       },
       "datasource": {
         "type": "mssql",
@@ -910,14 +1127,14 @@
     },
     {
       "id": 28,
-      "title": "Филиалы: соглашения без инструментов, model vs control (последняя неделя)",
-      "description": "Последний недельный срез по каждому филиалу: доля соглашений без применённого инструмента доплаты в control и в model и разница в п.п. Плюс значит, что в model таких соглашений больше, минус — меньше. Только основная модель (main); свод «(все)» и филиалы без рассчитанной доли не показываются. Фильтр «Филиал» действует.",
+      "title": "Филиалы: соглашения без инструментов, model vs control (последний пересчёт)",
+      "description": "Последний снимок пересчёта по каждому филиалу: доля соглашений без применённого инструмента доплаты в control и в model и разница в п.п. Плюс значит, что в model таких соглашений больше, минус — меньше. Только основная модель (main); свод «(все)» и филиалы без рассчитанной доли не показываются. Фильтр «Филиал» действует.",
       "type": "table",
       "gridPos": {
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 147
+        "y": 135
       },
       "datasource": {
         "type": "mssql",
@@ -927,7 +1144,7 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "WITH attn AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS model_name,\n    stem,\n    filial,\n    CONVERT(NVARCHAR(10), CAST(week_start AS DATE), 23) AS week_start,\n    CAST(ROUND(CAST(agr_control_pct AS DECIMAL(9,2)), 2) AS FLOAT) AS control_pct,\n    CAST(ROUND(CAST(agr_model_pct AS DECIMAL(9,2)), 2) AS FLOAT) AS model_pct,\n    CAST(ROUND(CAST(agr_model_pct AS DECIMAL(9,2)) - CAST(agr_control_pct AS DECIMAL(9,2)), 2) AS FLOAT) AS gap_pp,\n    ROW_NUMBER() OVER (\n      PARTITION BY stem, filial\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND agr_control_pct IS NOT NULL\n    AND agr_model_pct IS NOT NULL\n    AND filial <> N'(все)'\n    AND (\n      '${filial}' = '__all__'\n      OR filial = N'${filial}'\n    )\n)\nSELECT\n  filial AS [Филиал],\n  model_name AS [Модель],\n  stem AS [stem],\n  week_start AS [Срез недели],\n  control_pct AS [Без инструментов в control, %],\n  model_pct AS [Без инструментов в model, %],\n  gap_pp AS [gap model − control, п.п.]\nFROM attn\nWHERE rn = 1\nORDER BY gap_pp DESC, model_name, stem, filial",
+          "rawSql": "WITH attn AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS model_name,\n    stem,\n    filial,\n    CONVERT(NVARCHAR(10), CAST(week_start AS DATE), 23) AS week_start,\n    CAST(ROUND(CAST(agr_control_pct AS DECIMAL(9,2)), 2) AS FLOAT) AS control_pct,\n    CAST(ROUND(CAST(agr_model_pct AS DECIMAL(9,2)), 2) AS FLOAT) AS model_pct,\n    CAST(ROUND(CAST(agr_model_pct AS DECIMAL(9,2)) - CAST(agr_control_pct AS DECIMAL(9,2)), 2) AS FLOAT) AS gap_pp,\n    ROW_NUMBER() OVER (\n      PARTITION BY stem, filial\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND agr_control_pct IS NOT NULL\n    AND agr_model_pct IS NOT NULL\n    AND filial <> N'(все)'\n    AND (\n      '${filial}' = '__all__'\n      OR filial = N'${filial}'\n    )\n)\nSELECT\n  filial AS [Филиал],\n  model_name AS [Модель],\n  stem AS [stem],\n  week_start AS [Дата пересчёта],\n  control_pct AS [Без инструментов в control, %],\n  model_pct AS [Без инструментов в model, %],\n  gap_pp AS [gap model − control, п.п.]\nFROM attn\nWHERE rn = 1\nORDER BY gap_pp DESC, model_name, stem, filial",
           "editorMode": "code",
           "rawQuery": true
         }
@@ -941,14 +1158,14 @@
     },
     {
       "id": 29,
-      "title": "Филиалы: все соглашения, model vs control (последняя неделя)",
-      "description": "То же самое, но по всем соглашениям, с инструментами доплаты и без. Последний недельный срез по каждому филиалу: доли в control и model и разница в п.п.; плюс значит, что в model соглашений больше. Только основная модель (main), свод «(все)» не входит. Фильтр «Филиал» действует.",
+      "title": "Филиалы: все соглашения, model vs control (последний пересчёт)",
+      "description": "То же самое, но по всем соглашениям, с инструментами доплаты и без. Последний снимок пересчёта по каждому филиалу: доли в control и model и разница в п.п.; плюс значит, что в model соглашений больше. Только основная модель (main), свод «(все)» не входит. Фильтр «Филиал» действует.",
       "type": "table",
       "gridPos": {
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 165
+        "y": 153
       },
       "datasource": {
         "type": "mssql",
@@ -958,7 +1175,7 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "WITH attn AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS model_name,\n    stem,\n    filial,\n    CONVERT(NVARCHAR(10), CAST(week_start AS DATE), 23) AS week_start,\n    CAST(ROUND(CAST(agreement_share_control AS DECIMAL(9,2)), 2) AS FLOAT) AS control_pct,\n    CAST(ROUND(CAST(agreement_share_model AS DECIMAL(9,2)), 2) AS FLOAT) AS model_pct,\n    CAST(ROUND(CAST(agreement_share_model AS DECIMAL(9,2)) - CAST(agreement_share_control AS DECIMAL(9,2)), 2) AS FLOAT) AS gap_pp,\n    ROW_NUMBER() OVER (\n      PARTITION BY stem, filial\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND agreement_share_control IS NOT NULL\n    AND agreement_share_model IS NOT NULL\n    AND filial <> N'(все)'\n    AND (\n      '${filial}' = '__all__'\n      OR filial = N'${filial}'\n    )\n)\nSELECT\n  filial AS [Филиал],\n  model_name AS [Модель],\n  stem AS [stem],\n  week_start AS [Срез недели],\n  control_pct AS [Соглашения в control, %],\n  model_pct AS [Соглашения в model, %],\n  gap_pp AS [gap model − control, п.п.]\nFROM attn\nWHERE rn = 1\nORDER BY gap_pp DESC, model_name, stem, filial",
+          "rawSql": "WITH attn AS (\n  SELECT\n    COALESCE(NULLIF(model_label, ''), stem) AS model_name,\n    stem,\n    filial,\n    CONVERT(NVARCHAR(10), CAST(week_start AS DATE), 23) AS week_start,\n    CAST(ROUND(CAST(agreement_share_control AS DECIMAL(9,2)), 2) AS FLOAT) AS control_pct,\n    CAST(ROUND(CAST(agreement_share_model AS DECIMAL(9,2)), 2) AS FLOAT) AS model_pct,\n    CAST(ROUND(CAST(agreement_share_model AS DECIMAL(9,2)) - CAST(agreement_share_control AS DECIMAL(9,2)), 2) AS FLOAT) AS gap_pp,\n    ROW_NUMBER() OVER (\n      PARTITION BY stem, filial\n      ORDER BY week_start DESC\n    ) AS rn\n  FROM [agrafana].[Querulus_FinEffect]\n  WHERE slot = N'main'\n    AND stem IN (${model:sqlstring})\n    AND agreement_share_control IS NOT NULL\n    AND agreement_share_model IS NOT NULL\n    AND filial <> N'(все)'\n    AND (\n      '${filial}' = '__all__'\n      OR filial = N'${filial}'\n    )\n)\nSELECT\n  filial AS [Филиал],\n  model_name AS [Модель],\n  stem AS [stem],\n  week_start AS [Дата пересчёта],\n  control_pct AS [Соглашения в control, %],\n  model_pct AS [Соглашения в model, %],\n  gap_pp AS [gap model − control, п.п.]\nFROM attn\nWHERE rn = 1\nORDER BY gap_pp DESC, model_name, stem, filial",
           "editorMode": "code",
           "rawQuery": true
         }
@@ -972,14 +1189,14 @@
     },
     {
       "id": 27,
-      "title": "Доля соглашений: gap model − control по неделям, п.п.",
-      "description": "Насколько в model общая доля соглашений отличается от control. В отличие от соседнего графика, здесь все соглашения, и с инструментами доплаты, и без. Только основная модель (main), model и control — по «РезультатПроверки» (−100 = control). На графике только gap в п.п., по линии на филиал; в тултипе доли control и model и сам gap. Свод «(все)» не входит, недели без доли не рисуются.",
+      "title": "Доля соглашений: gap model − control по датам пересчёта, п.п.",
+      "description": "Насколько в model общая доля соглашений отличается от control. В отличие от соседнего графика, здесь все соглашения, и с инструментами доплаты, и без. Только основная модель (main), model и control — по «РезультатПроверки» (−100 = control). На графике только gap в п.п., по линии на филиал; в тултипе доли control и model и сам gap. Свод «(все)» не входит, даты пересчёта без доли не рисуются.",
       "type": "timeseries",
       "gridPos": {
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 157
+        "y": 145
       },
       "datasource": {
         "type": "mssql",

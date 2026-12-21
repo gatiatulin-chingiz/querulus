@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import os
 import sys
 import tempfile
 import types
@@ -155,8 +156,8 @@ class WeeklyFinEffectTests(unittest.TestCase):
         self.assertEqual(model["ФормаВозмещения"], "Соглашение")
         self.assertTrue(model["_agreement"])
 
-        result = pipeline.compute_fin_effect_weekly(
-            _job(monitoring=monitoring), min_rows=2
+        result = pipeline.compute_fin_effect_snapshot(
+            _job(monitoring=monitoring)
         )
         wide = pipeline.build_wide_frame(result)
         self.assertEqual(set(wide["slot"]), {"main"})
@@ -412,7 +413,7 @@ class WeeklyFinEffectTests(unittest.TestCase):
         self,
     ):
         with self.assertLogs(snapshots.__name__, level="INFO") as logs:
-            result = pipeline.compute_fin_effect_weekly(_job(), min_rows=1)
+            result = pipeline.compute_fin_effect_snapshot(_job())
         wide = pipeline.build_wide_frame(result)
         self.assertEqual(list(wide.columns), pipeline.WIDE_COLS)
         self.assertFalse(
@@ -437,21 +438,65 @@ class WeeklyFinEffectTests(unittest.TestCase):
         self.assertIn("shape=(3,", text)
         self.assertIn(" -> (2,", text)
 
-    def test_failed_weeks_are_absent_from_all_wide_rows(self):
-        result = pipeline.compute_fin_effect_weekly(
-            _job(monitoring=_parity_monitoring(), as_of="2026-05-20"),
-            min_rows=2,
+    def test_snapshot_recomputes_full_window_on_as_of_date(self):
+        result = pipeline.compute_fin_effect_snapshot(
+            _job(monitoring=_parity_monitoring(), as_of="2026-05-20")
         )
         wide = pipeline.build_wide_frame(result)
         self.assertEqual(
             set(wide["week_start"]),
+            {pd.Timestamp("2026-05-20").date()},
+        )
+        overall = wide.loc[wide["filial"].eq(pipeline.FILIAL_ALL)].iloc[0]
+        self.assertEqual(overall["n_incidents"], 10)
+
+    def test_run_config_uses_shared_retro_window(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            config = pipeline._read_run_config()
+        self.assertEqual(config.retro_as_of, calculation.RETRO_AS_OF_DEFAULT)
+        with mock.patch.dict(
+            os.environ,
+            {"FIN_EFFECT_RETRO_AS_OF": "2025-02-28"},
+            clear=True,
+        ):
+            config = pipeline._read_run_config()
+        self.assertEqual(config.retro_as_of, "2025-02-28")
+
+    def test_pipeline_snapshot_uses_shared_retro_window(self):
+        with (
+            mock.patch.object(
+                snapshots,
+                "compute_terminal_priors",
+                wraps=calculation.compute_terminal_priors,
+            ) as priors,
+            mock.patch.object(
+                snapshots,
+                "_estimate_monitoring_effect",
+                wraps=calculation._estimate_monitoring_effect,
+            ) as estimate,
+        ):
+            result = pipeline.compute_fin_effect_snapshot(_job())
+        self.assertEqual(
+            priors.call_args.kwargs,
             {
-                pd.Timestamp(value).date()
-                for value in ("2026-05-10", "2026-05-17", "2026-05-20")
+                "pilot_filials": calculation.PILOT_FILIALS,
+                "lookback_years": 2.0,
+                "as_of": calculation.RETRO_AS_OF_DEFAULT,
             },
         )
+        self.assertEqual(estimate.call_count, 1)
+        self.assertEqual(
+            estimate.call_args.kwargs["t_calc"],
+            pd.Timestamp("2026-04-26"),
+        )
+        self.assertEqual(
+            set(result.snapshot["week_start"]),
+            {pd.Timestamp("2026-04-26").date()},
+        )
 
-    def test_all_small_main_never_writes(self):
+    def test_main_writes_single_snapshot_for_as_of_without_weekly_slicing(
+        self,
+    ):
         settings = types.SimpleNamespace(
             schema="agrafana",
             table_fin_effect="test",
@@ -462,8 +507,9 @@ class WeeklyFinEffectTests(unittest.TestCase):
             labels=(),
             pilot_start="2026-04-20",
             as_of="2026-05-10",
-            retro_as_of=None,
+            retro_as_of=calculation.RETRO_AS_OF_DEFAULT,
         )
+        job = _job(monitoring=_parity_monitoring(), as_of="2026-05-10")
         engine = mock.sentinel.engine
         with (
             mock.patch.object(
@@ -473,40 +519,56 @@ class WeeklyFinEffectTests(unittest.TestCase):
                 pipeline, "_read_run_config", return_value=config
             ),
             mock.patch.object(
-                pipeline,
-                "load_fin_effect_jobs",
-                return_value=[_job(as_of="2026-05-10")],
-            ),
+                pipeline, "load_fin_effect_jobs", return_value=[job]
+            ) as jobs,
             mock.patch.object(
                 pipeline, "get_engine", return_value=engine
             ) as get_engine,
             mock.patch.object(
-                pipeline, "_existing_fin_weeks", return_value=set()
-            ),
-            mock.patch.object(pipeline, "write_append_guarded") as write,
-            self.assertRaisesRegex(RuntimeError, "no ok rows"),
+                pipeline, "write_replace_weeks", return_value=6
+            ) as write,
         ):
-            pipeline.main()
+            self.assertEqual(pipeline.main(), 0)
+        jobs.assert_called_once_with(settings, config=config)
         get_engine.assert_called_once_with("unused")
-        write.assert_not_called()
+        write.assert_called_once()
+        wide = write.call_args.args[0]
+        self.assertEqual(
+            set(wide["week_start"]),
+            {pd.Timestamp("2026-05-10").date()},
+        )
+        overall = wide.loc[wide["filial"].eq(pipeline.FILIAL_ALL)].iloc[0]
+        self.assertEqual(overall["n_incidents"], 6)
+        self.assertEqual(
+            write.call_args.kwargs,
+            {
+                "engine": engine,
+                "table": settings.table_fin_effect,
+                "schema": settings.schema,
+                "key_cols": ["stem", "slot", "filial"],
+                "week_col": "week_start",
+            },
+        )
 
     def test_build_wide_rejects_unsuccessful_financial_placeholders(self):
-        valid = pipeline.compute_fin_effect_weekly(_job(), min_rows=1)
+        valid = pipeline.compute_fin_effect_snapshot(_job())
         for kind in ("empty", "itt", "net", "status", "nullable"):
             with self.subTest(kind=kind):
-                weekly = valid.weekly.copy()
+                snapshot = valid.snapshot.copy()
                 if kind == "empty":
-                    weekly = weekly.iloc[:0]
+                    snapshot = snapshot.iloc[:0]
                 elif kind == "status":
-                    weekly["status"] = "error"
+                    snapshot["status"] = "error"
                 elif kind == "nullable":
-                    weekly["itt"] = pd.Series([pd.NA], dtype="Float64")
+                    snapshot["itt"] = pd.Series([pd.NA], dtype="Float64")
                 else:
-                    weekly[kind] = np.nan
+                    snapshot[kind] = np.nan
                 with self.assertRaisesRegex(
                     RuntimeError, "no ok|unsuccessful|placeholder"
                 ):
-                    pipeline.build_wide_frame(replace(valid, weekly=weekly))
+                    pipeline.build_wide_frame(
+                        replace(valid, snapshot=snapshot)
+                    )
 
     def test_failed_main_never_writes_and_corrected_rerun_builds_valid_rows(
         self,
@@ -525,10 +587,10 @@ class WeeklyFinEffectTests(unittest.TestCase):
             labels=(),
             pilot_start="2026-04-20",
             as_of="2026-05-10",
-            retro_as_of=None,
+            retro_as_of=calculation.RETRO_AS_OF_DEFAULT,
         )
         engine = mock.sentinel.engine
-        real_compute = pipeline.compute_fin_effect_weekly
+        real_compute = pipeline.compute_fin_effect_snapshot
         with (
             mock.patch.object(
                 pipeline, "load_settings", return_value=settings
@@ -541,20 +603,15 @@ class WeeklyFinEffectTests(unittest.TestCase):
             ) as jobs,
             mock.patch.object(
                 pipeline,
-                "compute_fin_effect_weekly",
-                side_effect=lambda job, **kwargs: real_compute(
-                    job, min_rows=1, **kwargs
-                ),
+                "compute_fin_effect_snapshot",
+                side_effect=lambda job, **kwargs: real_compute(job, **kwargs),
             ),
             mock.patch.object(
                 pipeline, "get_engine", return_value=engine
             ) as get_engine,
-            mock.patch.object(
-                pipeline, "_existing_fin_weeks", return_value=set()
-            ),
             mock.patch.object(pipeline, "connect_oisuu") as connect,
             mock.patch.object(
-                pipeline, "write_append_guarded", return_value=6
+                pipeline, "write_replace_weeks", return_value=2
             ) as write,
         ):
             with self.assertRaisesRegex(RuntimeError, "no ok rows"):
@@ -567,9 +624,13 @@ class WeeklyFinEffectTests(unittest.TestCase):
         connect.assert_not_called()
         write.assert_called_once()
         wide = write.call_args.args[0]
-        self.assertEqual(len(wide), 6)
+        self.assertEqual(len(wide), 2)
         self.assertTrue(wide["n_incidents"].eq(2).all())
         self.assertTrue(wide["coverage"].eq(0.5).all())
+        self.assertEqual(
+            set(wide["week_start"]),
+            {pd.Timestamp("2026-05-10").date()},
+        )
         self.assertTrue(
             wide.loc[wide["filial"].eq(pipeline.FILIAL_ALL), "itt"]
             .notna()
@@ -581,114 +642,9 @@ class WeeklyFinEffectTests(unittest.TestCase):
                 "engine": engine,
                 "table": settings.table_fin_effect,
                 "schema": settings.schema,
-                "guard_cols": ["week_start", "stem", "slot", "filial"],
+                "key_cols": ["stem", "slot", "filial"],
+                "week_col": "week_start",
             },
-        )
-
-    def test_frozen_weeks_skip_load_and_write(self):
-        settings = types.SimpleNamespace(
-            schema="agrafana",
-            table_fin_effect="test",
-            grafana_sqlalchemy_url="unused",
-        )
-        config = pipeline.FinEffectRunConfig(
-            stems=("test",),
-            labels=(),
-            pilot_start="2026-04-20",
-            as_of="2026-05-10",
-            retro_as_of=None,
-        )
-        existing = {
-            ("2026-04-26", "test", "main"),
-            ("2026-05-03", "test", "main"),
-            ("2026-05-10", "test", "main"),
-        }
-        with (
-            mock.patch.object(
-                pipeline, "load_settings", return_value=settings
-            ),
-            mock.patch.object(
-                pipeline, "_read_run_config", return_value=config
-            ),
-            mock.patch.object(
-                pipeline, "get_engine", return_value=mock.sentinel.engine
-            ),
-            mock.patch.object(
-                pipeline, "_existing_fin_weeks", return_value=existing
-            ),
-            mock.patch.object(pipeline, "load_fin_effect_jobs") as jobs,
-            mock.patch.object(pipeline, "write_append_guarded") as write,
-        ):
-            self.assertEqual(pipeline.main(), 0)
-        jobs.assert_not_called()
-        write.assert_not_called()
-
-    def test_only_missing_weeks_computed_and_appended(self):
-        settings = types.SimpleNamespace(
-            schema="agrafana",
-            table_fin_effect="test",
-            grafana_sqlalchemy_url="unused",
-        )
-        config = pipeline.FinEffectRunConfig(
-            stems=("test",),
-            labels=(),
-            pilot_start="2026-04-20",
-            as_of="2026-05-10",
-            retro_as_of=None,
-        )
-        existing = {("2026-04-26", "test", "main")}
-        engine = mock.sentinel.engine
-        real_compute = pipeline.compute_fin_effect_weekly
-        computed_weeks = []
-
-        def compute(job, **kwargs):
-            computed_weeks.append(kwargs.get("week_ends"))
-            return real_compute(job, min_rows=1, **kwargs)
-
-        with (
-            mock.patch.object(
-                pipeline, "load_settings", return_value=settings
-            ),
-            mock.patch.object(
-                pipeline, "_read_run_config", return_value=config
-            ),
-            mock.patch.object(pipeline, "get_engine", return_value=engine),
-            mock.patch.object(
-                pipeline, "_existing_fin_weeks", return_value=existing
-            ),
-            mock.patch.object(
-                pipeline,
-                "load_fin_effect_jobs",
-                return_value=[_job(as_of="2026-05-10")],
-            ),
-            mock.patch.object(
-                pipeline, "compute_fin_effect_weekly", side_effect=compute
-            ),
-            mock.patch.object(
-                pipeline, "write_append_guarded", return_value=4
-            ) as write,
-        ):
-            self.assertEqual(pipeline.main(), 0)
-        self.assertEqual(
-            computed_weeks,
-            [
-                [
-                    pd.Timestamp("2026-05-03"),
-                    pd.Timestamp("2026-05-10"),
-                ]
-            ],
-        )
-        wide = write.call_args.args[0]
-        self.assertEqual(
-            set(wide["week_start"]),
-            {
-                pd.Timestamp("2026-05-03").date(),
-                pd.Timestamp("2026-05-10").date(),
-            },
-        )
-        self.assertEqual(
-            write.call_args.kwargs["guard_cols"],
-            ["week_start", "stem", "slot", "filial"],
         )
 
     def test_vitrina_read_projects_columns_and_filters_pilot_start(self):
