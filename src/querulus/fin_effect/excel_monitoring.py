@@ -1881,12 +1881,20 @@ def _add_outcomes(
         residual = pd.Series(1.0, index=work.index)
         residual.loc[work["_agreement"]] = residual_share
         residual.loc[model_one] = residual_share
+        if "_is_repair" in work.columns:
+            residual.loc[
+                work["_is_repair"].fillna(False).astype(bool)
+            ] = 0.0
         prefix = "_100"
     else:
         work["_forced_extra"] = 0.0
         work["_paid_base"] = work["_paid_to_date"]
         residual = pd.Series(1.0, index=work.index)
         residual.loc[work["_agreement"]] = residual_share
+        if "_is_repair" in work.columns:
+            residual.loc[
+                work["_is_repair"].fillna(False).astype(bool)
+            ] = 0.0
         prefix = ""
 
     # remaining — ещё не случившийся хвост; факт ПСР уже в расходе отдельно
@@ -2316,17 +2324,18 @@ def _attach_agreement_instruments(
     """Применение инструмента + класс рычага на инциденте.
 
     Классы (кроме ремонта):
-    - model, result=1, recommendation>0, other<=recommendation → модель;
+    - model, result=1, other>0, other<=recommendation → модель;
     - model, result=1, other>recommendation → модель + правила;
     - result=0 (или control) и other>0 → правила;
-    - иначе → без инструментов.
+    - иначе (в т.ч. result=1 и other=0) → без инструментов.
 
     Ремонтная форма — отдельная категория «ремонт»: разница СТОА/ЕМР
-    в ``ПереплатаЕМР+(безКВ)`` не считается доплатой.
-    Для неремонтных инцидентов ``_emr_recommended_amount`` — рекомендуемый
-    ЕМР из ``ПереплатаЕМР+(безКВ)``, ``_director_recommended_amount`` —
-    рекомендуемая доплата из ``СогласованнаяСуммаКВ``; фактическая доплата
-    всегда равна ``Иные затраты`` (и уже входит в ``Выплата``).
+    (``Разница_СТОА_ЕМР``) не участвует в классах инструментов; в
+    витринную доплату она складывается с ``Иные затраты``.
+    Для неремонтных инцидентов ``_emr_recommended_amount`` — ЕМР+20 из
+    ``ПереплатаЕМР+(безКВ)``, ``_director_recommended_amount`` — Лимит
+    директора из ``СогласованнаяСуммаКВ``; фактическая доплата — ``Иные
+    затраты`` (уже входит в ``Выплата``).
     """
     work = frame.copy()
     warnings: list[str] = []
@@ -2415,7 +2424,7 @@ def _attach_agreement_instruments(
     )
 
     is_model_result = result.eq(1) & non_repair & has_other_costs
-    class_model = is_model_result
+    class_model = is_model_result & other_costs.gt(0)
     class_rules = (
         non_repair
         & has_other_costs
@@ -2432,9 +2441,7 @@ def _attach_agreement_instruments(
         & result.eq(1)
         & recommended.gt(0)
     )
-    work["_instrument_applied"] = non_repair & (
-        other_costs.gt(0) | class_model | class_rules
-    )
+    work["_instrument_applied"] = non_repair & other_costs.gt(0)
     work["_model_rec"] = model_rec
     work["_rules"] = class_rules
     labels = [

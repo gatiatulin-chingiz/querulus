@@ -90,7 +90,16 @@ _SHEET_COLUMN_DOCS: dict[str, list[tuple[str, str, str]]] = {
             "Возраст инцидента на t_calc, дни",
             "t_calc − дата заявления",
         ),
-        ("q", "Доля остатка ПСР", "IF(agreement=1, residual_share, 1)"),
+        (
+            "q",
+            "Доля остатка ПСР",
+            "IF(is_repair=1, 0, IF(agreement=1, residual_share, 1))",
+        ),
+        (
+            "is_repair",
+            "Признак ремонта",
+            "1 для ремонтной формы возмещения, иначе 0",
+        ),
         (
             "ultimate_base",
             "База ultimate ПСР, ₽",
@@ -316,7 +325,9 @@ def _write_inputs(ws, result: MonitoringEffectResult) -> dict[str, str]:
 
     how = {
         "discount_rate": "Yult = paid + observed_psr + remaining / (1+r)^(midpoint/365)",
-        "residual_share": "q = residual_share при соглашении, иначе 1",
+        "residual_share": (
+            "q = 0 при ремонте; residual_share при соглашении; иначе 1"
+        ),
         "horizon_days": "remaining_days = max(horizon − age, 0)",
         "p_U": "expected_open = p_U × (ultimate_base + e_U)",
         "k_U": "ultimate_base = OD × k_U если OD > 0",
@@ -370,6 +381,7 @@ def _write_rows(ws, result: MonitoringEffectResult, inputs: dict[str, str]) -> i
         "midpoint_days",
         "Yult",
         "python_Yult",
+        "is_repair",
     ]
     header_font = Font(bold=True, color="075F66")
     fill = PatternFill("solid", fgColor="E7F3F4")
@@ -404,7 +416,12 @@ def _write_rows(ws, result: MonitoringEffectResult, inputs: dict[str, str]) -> i
         ws.cell(excel_row, 10, f"=G{excel_row}+H{excel_row}+I{excel_row}")
         ws.cell(excel_row, 11, int(bool(get["_agreement"])))
         ws.cell(excel_row, 12, int(get["_age_days"]))
-        ws.cell(excel_row, 13, f"=IF(K{excel_row}=1,inputs!{q_share},1)")
+        ws.cell(
+            excel_row,
+            13,
+            f"=IF(T{excel_row}=1,0,"
+            f"IF(K{excel_row}=1,inputs!{q_share},1))",
+        )
         ws.cell(
             excel_row,
             14,
@@ -432,6 +449,13 @@ def _write_rows(ws, result: MonitoringEffectResult, inputs: dict[str, str]) -> i
             f"=E{excel_row}+J{excel_row}+P{excel_row}/POWER(1+inputs!{r},Q{excel_row}/365)",
         )
         ws.cell(excel_row, 19, float(get["Yult"]))
+        ws.cell(
+            excel_row,
+            20,
+            int(bool(get["_is_repair"]))
+            if "_is_repair" in get.index
+            else 0,
+        )
         for col in (5, 6, 7, 8, 9, 16, 18, 19):
             ws.cell(excel_row, col).number_format = "#,##0.00"
 
