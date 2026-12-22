@@ -1202,8 +1202,8 @@ def _plan_calculation_steps() -> str:
         <span class="fx-tag sub">не финрез</span>
         Доплаты (описание, не входят в Финрез₁…₄)
       </div>
-      <p class="muted" style="margin:0">Σ фактических доплат
-      (<code>Иные затраты</code>). Не рекомендация и не ITT.</p>
+      <p class="muted" style="margin:0">Σ Доплат
+      (<code>Иные затраты</code> + <code>Разница_СТОА_ЕМР</code>). Не рекомендация и не ITT.</p>
     </div>
     </div>
     """  # noqa: E501
@@ -1729,8 +1729,8 @@ def _contract_table(result: MonitoringEffectResult) -> pd.DataFrame:
         "od": "OD для k_U×OD; сумма по убыткам; при пропуске используется m_U",
         "recommended_extra": "Рекомендация к доплате (не факт выплаты)",
         "model_payout_amount": (
-            "Фактическая доплата (инструмент/правила/модель) = "
-            "Иные затраты (сумма)"
+            "Иные затраты (часть Доплаты; у ремонта вторая часть — "
+            "Разница_СТОА_ЕМР)"
         ),
         "agreement": "При соглашении остаток ПСР равен 7%; для ремонта — 0",
         "t0_primary": "Основная дата старта возраста (min по убыткам)",
@@ -1850,9 +1850,10 @@ def _agreement_instruments_section(
             "sum_recommended": _c(
                 "Σ рек.", "Сумма рекомендованной доплаты, ₽"
             ),
-            "sum_model_payout": _c(
+            "sum_extra_payout": _c(
                 "Σ Доплата",
-                "Фактическая доплата (Иные затраты), уже входит в Выплату, ₽",
+                "Фактическая доплата: Иные затраты + Разница_СТОА_ЕМР "
+                "(обе части уже входят в Выплату), ₽",
             ),
             "sum_emr_recommended": _c(
                 "Σ ЕМР+20",
@@ -1866,7 +1867,8 @@ def _agreement_instruments_section(
             ),
         },
         rows=[
-            "Деньги по классам среди соглашений (не все инциденты).",
+            "Деньги по классам среди соглашений и отдельно по ремонту "
+            "(ремонт не входит в классы инструментов).",
         ],
     )
     attention_html = ""
@@ -1938,7 +1940,9 @@ def _agreement_instruments_section(
                     "пример убытков",
                     "До 5 случайных номеров убытков в ячейке",
                 ),
-                "sum_model_payout": _c("Σ Доплата", "₽"),
+                "sum_extra_payout": _c(
+                    "Σ Доплата", "Иные затраты + Разница_СТОА_ЕМР, ₽"
+                ),
                 "sum_emr_recommended": _c("Σ ЕМР+20", "₽"),
                 "sum_director_recommended": _c(
                     "Σ Лимит директора", "₽"
@@ -1984,18 +1988,18 @@ def _agreement_instruments_section(
         "Доли — <b>от всех инцидентов</b> сегмента "
         "(не только от соглашений):\n"
         "четыре класса соглашений + «без соглашения» + «ремонт» (= 100%).\n"
-        "Деньги — Σ по классам соглашений\n"
-        "(фактическая доплата / ЕМР+20 и Лимит директора).</p>\n"
+        "Деньги — Σ Доплаты по классам соглашений и отдельно по ремонту "
+        "(Доплата / ЕМР+20 и Лимит директора).</p>\n"
         "<h3>Доли классов среди всех инцидентов</h3>\n"
         f"{shares_html}\n"
         "<h3>Деньги по классам</h3>\n"
         '<p class="muted">Доплата — <code>Иные затраты</code> + '
         "<code>Разница_СТОА_ЕМР</code> (обе части уже внутри "
-        "<code>Выплата</code>); у соглашений из классов Разница = 0.\n"
+        "<code>Выплата</code>); у неремонтных соглашений из классов "
+        "Разница = 0. Ремонт показан отдельной строкой: его "
+        "<code>Разница_СТОА_ЕМР</code> входит в Доплату, остаток ПСР = 0.\n"
         "ЕМР+20 и Лимит директора — рекомендации из витрины "
-        "(факт может быть меньше) и отдельными доплатами не являются. "
-        "Ремонты в классы инструментов не входят; их Разница_СТОА_ЕМР "
-        "входит в Доплату, а остаток ПСР = 0.</p>\n"
+        "(факт может быть меньше) и отдельными доплатами не являются.</p>\n"
         f"{money_html}\n"
         f"{attention_html}\n"
         f"{filial_html}\n"
@@ -2106,9 +2110,10 @@ def _agreement_funnel_section(result: MonitoringEffectResult) -> str:
             "sum_recommended": _c(
                 "Σ рек.", "Сумма рекомендованной доплаты, ₽"
             ),
-            "sum_model_payout": _c(
+            "sum_extra_payout": _c(
                 "Σ доплата",
-                "Фактическая доплата (Иные затраты, уже в Выплате), ₽",
+                "Фактическая доплата: Иные затраты + Разница_СТОА_ЕМР "
+                "(обе части уже в Выплате), ₽",
             ),
             "sum_recommended_used": _c(
                 "Σ из рек.",
@@ -2137,9 +2142,11 @@ def _agreement_funnel_section(result: MonitoringEffectResult) -> str:
     −100 / 0 / 1.</p>
     {funnel_html}
     <h3>Деньги по ячейкам воронки</h3>
-    <p class="muted">Выплата = <code>СуммаПлатежа</code>. Для соглашений с доплатой
-    и срезов с <code>доплата &gt; 0</code>: рекомендация, сколько из неё
-    использовали (<code>min(Иные затраты, рекомендация)</code>), сколько сверх
+    <p class="muted">Выплата = <code>СуммаПлатежа</code>. <code>Σ доплата</code>
+    = <code>Иные затраты</code> + <code>Разница_СТОА_ЕМР</code> (ремонт входит
+    в ячейку «без соглашения»). Для соглашений с доплатой и срезов с
+    <code>доплата &gt; 0</code>: рекомендация, сколько из неё использовали
+    (<code>min(Иные затраты, рекомендация)</code>), сколько сверх
     (<code>max(Иные затраты − рекомендация, 0)</code>).</p>
     {money_html}
   </div>
@@ -2919,7 +2926,13 @@ def build_monitoring_html(
                     "control / model / model_result_1 (риск) / model_result_0",
                 ),
                 "n": _c("n", "Число инцидентов в сегменте"),
-                "sum_model_payout": _c(
+                "sum_extra_payout": _c(
+                    "Σ Доплата",
+                    "Сумма фактических доплат: Иные затраты + "
+                    "Разница_СТОА_ЕМР, ₽",
+                    "Σ Доплата",
+                ),
+                "sum_other_costs": _c(
                     "Σ Иные затраты",
                     "Сумма фактических доплат (инструмент/правила), ₽",
                     "Σ Иные затраты",
@@ -2964,18 +2977,19 @@ def build_monitoring_html(
                 "model_result_1 — model с Result=1 "
                 "(флаг риска / рекомендация).",
                 "model_result_0 — model с Result=0.",
-                "Σ Иные затраты — фактическая доплата; "
-                "флаг «Выплата по модели» не используется.",
+                "Σ Доплата = Иные затраты + Разница_СТОА_ЕМР; "
+                "Σ Иные затраты — только колонка «Иные затраты». "
+                "Флаг «Выплата по модели» не используется.",
             ],
             notes=[
                 "У control Иные затраты > 0 — доплаты по правилам (3.4).",
-                "Не интерпретировать Σ рек. / Σ Иные затраты как экономию ITT.",
+                "Не интерпретировать Σ рек. / Σ Доплата как экономию ITT.",
             ],
         )
     }
   </div>
 
-  <h2>8b. Mean / median выплат и доплат</h2>
+  <h2>8b. Mean / median выплат и Иные затраты</h2>
   <div class="card">
     <p><code>СуммаПлатежа</code> — по всем инцидентам группы.
     <code>Иные затраты</code> — фактическая доплата среди инцидентов
@@ -3381,7 +3395,7 @@ def _funnel_money_stage(
         "mean_paid": np.nan,
         "sum_paid": 0.0,
         "sum_recommended": 0.0,
-        "sum_model_payout": 0.0,
+        "sum_extra_payout": 0.0,
         "sum_recommended_used": 0.0,
         "sum_over_recommended": 0.0,
     }
@@ -3425,7 +3439,9 @@ def _extra_row(summary: pd.DataFrame | None, segment: str) -> dict[str, Any]:
     empty = {
         "n": 0,
         "sum_recommended_extra": 0.0,
-        "sum_model_payout": 0.0,
+        "sum_other_costs": 0.0,
+        "sum_repair_overpay": 0.0,
+        "sum_extra_payout": 0.0,
         "n_recommended_gt0": 0,
         "n_paid_gt0": 0,
         "sum_recommended_paid": 0.0,
@@ -3687,22 +3703,27 @@ def build_conclusion_body_from_result(
     </table>
 
     <h4>Сколько доплатили</h4>
-    <p class="muted">Σ по всем инцидентам группы — <code>Иные затраты</code>
-    (уже внутри <code>Выплата</code>). В тетрадке <code>Доплата</code> =
-    <code>Иные затраты</code> + <code>Разница_СТОА_ЕМР</code> (у ремонтов
-    остаток ПСР в Yult = 0).</p>
+    <p class="muted">Σ по всем инцидентам группы — <code>Доплата</code> =
+    <code>Иные затраты</code> + <code>Разница_СТОА_ЕМР</code> (обе части уже
+    внутри <code>Выплата</code>; у ремонтов остаток ПСР в Yult = 0).</p>
     <table class="kv">
       <tr>
         <th>Ручеек</th>
-        <td>Σ Иные затраты: <b>{format_money(ctrl_x.get("sum_model_payout", 0))}</b> ₽</td>
+        <td>Σ Доплата: <b>{format_money(ctrl_x.get("sum_extra_payout", 0))}</b> ₽
+        <small>(Иные {format_money(ctrl_x.get("sum_other_costs", 0))} +
+        Разница_СТОА_ЕМР {format_money(ctrl_x.get("sum_repair_overpay", 0))})</small></td>
       </tr>
       <tr>
         <th>Модель</th>
-        <td>Σ Иные затраты: <b>{format_money(model_x.get("sum_model_payout", 0))}</b> ₽</td>
+        <td>Σ Доплата: <b>{format_money(model_x.get("sum_extra_payout", 0))}</b> ₽
+        <small>(Иные {format_money(model_x.get("sum_other_costs", 0))} +
+        Разница_СТОА_ЕМР {format_money(model_x.get("sum_repair_overpay", 0))})</small></td>
       </tr>
       <tr>
         <th>Из них Result=1</th>
-        <td>Σ Иные затраты: <b>{format_money(model1_x.get("sum_model_payout", 0))}</b> ₽</td>
+        <td>Σ Доплата: <b>{format_money(model1_x.get("sum_extra_payout", 0))}</b> ₽
+        <small>(Иные {format_money(model1_x.get("sum_other_costs", 0))} +
+        Разница_СТОА_ЕМР {format_money(model1_x.get("sum_repair_overpay", 0))})</small></td>
       </tr>
     </table>
 
@@ -3761,7 +3782,7 @@ def build_conclusion_body_from_result(
         <th>Соглашение с доплатой</th>
         <td><b>{int(f_top.get("n", 0))}</b>
         <small>({_fmt_pct_or_dash(f_top.get("share_of_base_pct"))}% ·
-        Σ доплата {_fmt_money_or_dash(m_top.get("sum_model_payout"))} ₽ ·
+        Σ доплата {_fmt_money_or_dash(m_top.get("sum_extra_payout"))} ₽ ·
         из рек. {_fmt_money_or_dash(m_top.get("sum_recommended_used"))} ·
         сверх {_fmt_money_or_dash(m_top.get("sum_over_recommended"))})</small></td>
       </tr>

@@ -22,7 +22,11 @@ from querulus.fin_effect.excel_monitoring import (  # noqa: E402
     ULTIMATE_HORIZON_DAYS,
     GroupRetroPriors,
     _add_outcomes,
+    _agreement_funnel_tables,
+    _agreement_instrument_tables,
     _attach_agreement_instruments,
+    _money_cell,
+    _recommended_extra_summary,
 )
 
 
@@ -189,6 +193,99 @@ class InstrumentAppliedTests(unittest.TestCase):
         self.assertTrue(
             any("Иные затраты" in message for message in warnings), warnings
         )
+
+
+class CombinedTopupTests(unittest.TestCase):
+    """Доплата в мониторинге = Иные затраты + Разница_СТОА_ЕМР."""
+
+    def test_combined_topup_includes_repair_difference(self):
+        frame = _frame(
+            _result=[1, -100, 1],
+            _model_payout_amount=[100.0, 0.0, 0.0],
+            **{
+                "ФормаВозмещения": [
+                    "Денежная",
+                    "Ремонт",
+                    "Ремонт по направлению",
+                ],
+                "ПереплатаЕМР+(безКВ)": [50.0, 700.0, 300.0],
+            },
+        )
+        out, _ = _attach_agreement_instruments(frame)
+        self.assertEqual(
+            out["_model_payout_amount"].tolist(), [100.0, 0.0, 0.0]
+        )
+        self.assertEqual(
+            out["_repair_overpay_amount"].tolist(), [0.0, 700.0, 300.0]
+        )
+        self.assertEqual(
+            out["_extra_payout_amount"].tolist(), [100.0, 700.0, 300.0]
+        )
+
+    def _tables_frame(self):
+        return pd.DataFrame(
+            {
+                "_group": ["model", "model", "control", "control"],
+                "_filial": ["A", "A", "A", "A"],
+                "_loss": ["1", "2", "3", "4"],
+                "_agreement": [True, False, False, False],
+                "_is_repair": [False, True, False, True],
+                "_instrument_class": [
+                    INSTRUMENT_MODEL,
+                    INSTRUMENT_REPAIR,
+                    INSTRUMENT_NONE,
+                    INSTRUMENT_REPAIR,
+                ],
+                "_instrument_applied": [True, False, False, False],
+                "_model_called": [True, True, False, False],
+                "_result": [1, 1, -100, -100],
+                "_paid_to_date": [1000.0] * 4,
+                "_recommended_extra": [200.0, 0.0, 0.0, 0.0],
+                "_model_payout_amount": [100.0, 0.0, 0.0, 0.0],
+                "_repair_overpay_amount": [0.0, 500.0, 0.0, 300.0],
+                "_extra_payout_amount": [100.0, 500.0, 0.0, 300.0],
+                "_emr_recommended_amount": [50.0, 0.0, 0.0, 0.0],
+                "_director_recommended_amount": [0.0, 0.0, 0.0, 0.0],
+            }
+        )
+
+    def test_summary_and_money_cell_use_combined_topup(self):
+        part = self._tables_frame()
+        summary = _recommended_extra_summary(part).set_index("segment")
+        self.assertEqual(summary.loc["control", "sum_other_costs"], 0.0)
+        self.assertEqual(summary.loc["control", "sum_repair_overpay"], 300.0)
+        self.assertEqual(summary.loc["control", "sum_extra_payout"], 300.0)
+        self.assertEqual(summary.loc["model", "sum_other_costs"], 100.0)
+        self.assertEqual(summary.loc["model", "sum_repair_overpay"], 500.0)
+        self.assertEqual(summary.loc["model", "sum_extra_payout"], 600.0)
+
+        cell = _money_cell(part)
+        self.assertEqual(cell["sum_extra_payout"], 900.0)
+        self.assertEqual(cell["sum_recommended_used"], 100.0)
+        self.assertEqual(cell["sum_over_recommended"], 0.0)
+
+    def test_instrument_and_funnel_money_include_repair_row(self):
+        part = self._tables_frame()
+        _, money, by_filial, _ = _agreement_instrument_tables(part)
+        all_rows = money.loc[money["segment"].eq("all")].set_index(
+            "instrument"
+        )
+        self.assertEqual(all_rows.loc[INSTRUMENT_MODEL, "sum_extra_payout"], 100.0)
+        self.assertEqual(all_rows.loc[INSTRUMENT_REPAIR, "n"], 2)
+        self.assertEqual(
+            all_rows.loc[INSTRUMENT_REPAIR, "sum_extra_payout"], 800.0
+        )
+        model_repair = by_filial.loc[
+            by_filial["segment"].eq("model")
+            & by_filial["instrument"].eq(INSTRUMENT_REPAIR)
+        ].iloc[0]
+        self.assertEqual(model_repair["sum_extra_payout"], 500.0)
+
+        _, funnel_money = _agreement_funnel_tables(part)
+        no_agr = funnel_money.loc[
+            funnel_money["stage"].str.contains("без соглашения", regex=False)
+        ].iloc[0]
+        self.assertEqual(no_agr["sum_extra_payout"], 800.0)
 
 
 class RepairAndRecommendationTests(unittest.TestCase):

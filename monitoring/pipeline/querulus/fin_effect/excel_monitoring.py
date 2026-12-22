@@ -2028,7 +2028,7 @@ def _compliance_a(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _recommended_extra_summary(frame: pd.DataFrame) -> pd.DataFrame:
-    """Объём доплат: Σ «Иные затраты» (инструмент/правила) и рекомендация.
+    """Объём доплат: Доплата = Иные затраты + Разница_СТОА_ЕМР и рекомендация.
 
     Описательная таблица: не ITT и не экономия от доплат.
     """
@@ -2055,7 +2055,9 @@ def _recommended_extra_summary(frame: pd.DataFrame) -> pd.DataFrame:
                     "n": 0,
                     "n_recommended_gt0": 0,
                     "sum_recommended_extra": 0.0,
-                    "sum_model_payout": 0.0,
+                    "sum_other_costs": 0.0,
+                    "sum_repair_overpay": 0.0,
+                    "sum_extra_payout": 0.0,
                     "n_paid_gt0": 0,
                     "share_paid_gt0": np.nan,
                     "n_recommended_and_paid": 0,
@@ -2066,7 +2068,9 @@ def _recommended_extra_summary(frame: pd.DataFrame) -> pd.DataFrame:
             )
             continue
         rec = part["_recommended_extra"]
-        model_pay = part["_model_payout_amount"]
+        other_costs = part["_model_payout_amount"]
+        repair_overpay = part["_repair_overpay_amount"]
+        extra_payout = part["_extra_payout_amount"]
         paid_flag = part["_paid_to_date"].gt(0)
         rec_flag = rec.gt(0)
         rows.append(
@@ -2075,7 +2079,9 @@ def _recommended_extra_summary(frame: pd.DataFrame) -> pd.DataFrame:
                 "n": n,
                 "n_recommended_gt0": int(rec_flag.sum()),
                 "sum_recommended_extra": float(rec.sum()),
-                "sum_model_payout": float(model_pay.sum()),
+                "sum_other_costs": float(other_costs.sum()),
+                "sum_repair_overpay": float(repair_overpay.sum()),
+                "sum_extra_payout": float(extra_payout.sum()),
                 "n_paid_gt0": int(paid_flag.sum()),
                 "share_paid_gt0": float(paid_flag.mean() * 100),
                 "n_recommended_and_paid": int((rec_flag & paid_flag).sum()),
@@ -2286,13 +2292,14 @@ def _money_cell(part: pd.DataFrame) -> dict[str, float]:
             "mean_paid": np.nan,
             "sum_paid": 0.0,
             "sum_recommended": 0.0,
-            "sum_model_payout": 0.0,
+            "sum_extra_payout": 0.0,
             "sum_recommended_used": 0.0,
             "sum_over_recommended": 0.0,
         }
     paid = part["_paid_to_date"]
     rec = part["_recommended_extra"]
     payout = part["_model_payout_amount"]
+    extra_payout = part["_extra_payout_amount"]
     used = np.minimum(payout.to_numpy(dtype=float), rec.to_numpy(dtype=float))
     over = np.maximum(
         payout.to_numpy(dtype=float) - rec.to_numpy(dtype=float), 0.0
@@ -2301,7 +2308,7 @@ def _money_cell(part: pd.DataFrame) -> dict[str, float]:
         "mean_paid": float(paid.mean()),
         "sum_paid": float(paid.sum()),
         "sum_recommended": float(rec.sum()),
-        "sum_model_payout": float(payout.sum()),
+        "sum_extra_payout": float(extra_payout.sum()),
         "sum_recommended_used": float(used.sum()),
         "sum_over_recommended": float(over.sum()),
     }
@@ -2416,6 +2423,10 @@ def _attach_agreement_instruments(
         is_repair.to_numpy(dtype=bool),
         source_emr.to_numpy(dtype=float),
         0.0,
+    )
+    work["_extra_payout_amount"] = (
+        other_costs.to_numpy(dtype=float)
+        + work["_repair_overpay_amount"].to_numpy(dtype=float)
     )
     work["_director_recommended_amount"] = np.where(
         non_repair.to_numpy(dtype=bool),
@@ -2556,7 +2567,9 @@ def _agreement_instrument_tables(
     """Соглашения × класс рычага: доли от всех инцидентов и деньги.
 
     Доли: n класса / N всех инцидентов сегмента (с соглашениями и без).
-    Строка «без соглашения» дополняет до 100%. Деньги — только по соглашениям.
+    Строка «без соглашения» дополняет до 100%. Деньги — по соглашениям
+    (классы инструментов) и отдельно по ремонту: Доплата = Иные затраты +
+    Разница_СТОА_ЕМР.
     """
     empty = pd.DataFrame()
     if "_instrument_class" not in frame.columns:
@@ -2621,6 +2634,11 @@ def _agreement_instrument_tables(
     shares = pd.DataFrame(share_rows)
 
     agr = work.loc[work["_is_agr"]]
+    repair_mask = (
+        work["_is_repair"].fillna(False).astype(bool)
+        if "_is_repair" in work.columns
+        else pd.Series(False, index=work.index)
+    )
     money_rows: list[dict[str, Any]] = []
     for seg in ("all", "control", "model"):
         part = agr if seg == "all" else agr.loc[agr["_group"].eq(seg)]
@@ -2634,8 +2652,8 @@ def _agreement_instrument_tables(
                     "sum_recommended": float(sub["_recommended_extra"].sum())
                     if len(sub)
                     else 0.0,
-                    "sum_model_payout": float(
-                        sub["_model_payout_amount"].sum()
+                    "sum_extra_payout": float(
+                        sub["_extra_payout_amount"].sum()
                     )
                     if len(sub)
                     else 0.0,
@@ -2651,6 +2669,39 @@ def _agreement_instrument_tables(
                     else 0.0,
                 }
             )
+        repair_part = (
+            work if seg == "all" else work.loc[work["_group"].eq(seg)]
+        )
+        repair_part = repair_part.loc[
+            repair_mask.reindex(repair_part.index).fillna(False)
+        ]
+        money_rows.append(
+            {
+                "segment": seg,
+                "instrument": INSTRUMENT_REPAIR,
+                "n": len(repair_part),
+                "sum_recommended": float(
+                    repair_part["_recommended_extra"].sum()
+                )
+                if len(repair_part)
+                else 0.0,
+                "sum_extra_payout": float(
+                    repair_part["_extra_payout_amount"].sum()
+                )
+                if len(repair_part)
+                else 0.0,
+                "sum_emr_recommended": float(
+                    repair_part["_emr_recommended_amount"].sum()
+                )
+                if len(repair_part)
+                else 0.0,
+                "sum_director_recommended": float(
+                    repair_part["_director_recommended_amount"].sum()
+                )
+                if len(repair_part)
+                else 0.0,
+            }
+        )
     money = pd.DataFrame(money_rows)
 
     filial_rows: list[dict[str, Any]] = []
@@ -2681,8 +2732,8 @@ def _agreement_instrument_tables(
                             k=sample_losses,
                             seed=cell_seed,
                         ),
-                        "sum_model_payout": float(
-                            sub["_model_payout_amount"].sum()
+                        "sum_extra_payout": float(
+                            sub["_extra_payout_amount"].sum()
                         )
                         if n and cls != INSTRUMENT_NO_AGREEMENT
                         else 0.0,
