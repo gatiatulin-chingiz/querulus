@@ -67,6 +67,8 @@ _TABLE_COLS = [
     "mode_test",
     "mean_train",
     "mean_test",
+    "dif_train",
+    "dif_test",
 ]
 
 # Контракт wide-таблицы fin_effect: агрегат по всей сети.
@@ -215,6 +217,15 @@ class QuerulusDriftAlertMail:
                     "различие между распределениями.</font><br>"
                 ),
                 (
+                    "<font>diff_dataset / diff_prod: уникальные значения "
+                    "признака только с одной стороны — в diff_dataset те, "
+                    "что есть в датасете и не встречались в проде, в "
+                    "diff_prod те, что появились в проде и отсутствовали при "
+                    "обучении (в Grafana — «только в train» / «только в "
+                    "test»). Пустые значения в сравнение не входят, строка "
+                    "обрезана до 100 символов.</font><br>"
+                ),
+                (
                     "<p><strong><br />С уважением,<br />"
                     "Искусственный Интеллект</strong></p>"
                 ),
@@ -265,6 +276,8 @@ class QuerulusDriftAlertMail:
                 "mode_test": "mode_prod",
                 "mean_train": "mean_dataset",
                 "mean_test": "mean_prod",
+                "dif_train": "diff_dataset",
+                "dif_test": "diff_prod",
             }
         )
 

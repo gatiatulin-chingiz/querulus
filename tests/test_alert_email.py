@@ -90,6 +90,8 @@ class AlertEmailTests(unittest.TestCase):
                 "mode_test": ["b"] * 5,
                 "mean_train": [1.0] * 5,
                 "mean_test": [2.0] * 5,
+                "dif_train": ["['a', 'b']"] * 5,
+                "dif_test": ["['zz']"] * 5,
                 "ignored": ["extra"] * 5,
             }
         )
@@ -114,10 +116,14 @@ class AlertEmailTests(unittest.TestCase):
                 "mode_prod",
                 "mean_dataset",
                 "mean_prod",
+                "diff_dataset",
+                "diff_prod",
             ],
         )
         self.assertEqual(table["mode_dataset"].tolist(), ["a", "a"])
         self.assertEqual(table["mode_prod"].tolist(), ["b", "b"])
+        self.assertEqual(table["diff_dataset"].tolist(), ["['a', 'b']"] * 2)
+        self.assertEqual(table["diff_prod"].tolist(), ["['zz']"] * 2)
         pd.testing.assert_frame_equal(drift, original)
 
     def test_prepare_handles_missing_and_non_numeric_psi(self):
