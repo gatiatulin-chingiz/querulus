@@ -2,7 +2,8 @@
 
 Reads already-written metrics (no recalculation). Дайджест: последний
 ``date`` дрифта (PSI выше порога) и последняя неделя финэффекта с gap
-control−model по соглашениям, претензиям, ФУ и судам.
+control−model по соглашениям, претензиям, ФУ и судам. Таблица дрифта
+дополнительно прикладывается файлом Excel (те же строки и колонки).
 
 Скоуп дрифта — ``DEFAULT_ALERT_STEMS`` / ``DEFAULT_ALERT_MODEL_NAMES`` /
 ``DEFAULT_ALERT_TRACKS`` в ``pipeline.config`` (env ``ALERT_*``); пусто —
@@ -14,8 +15,8 @@ control−model по соглашениям, претензиям, ФУ и су�
 SMTP через stdlib + pretty_html_table (без библиотечного ``core.email`` —
 он тянет polars/plots, а библиотека на контуре ставится ``--no-deps``).
 
-  ALERT_DRY_RUN=1 — build mail + save HTML, skip SMTP
-  ALERT_RESULTS_DIR — каталог для email.html
+  ALERT_DRY_RUN=1 — build mail + save HTML + xlsx, skip SMTP
+  ALERT_RESULTS_DIR — каталог для email.html и вложения
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import ssl
 import sys
 import tempfile
 from dataclasses import dataclass
+from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from html import escape
@@ -34,6 +36,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from openpyxl.utils import get_column_letter
 from pretty_html_table import build_table
 from sqlalchemy import text
 
@@ -70,6 +73,12 @@ _TABLE_COLS = [
     "dif_train",
     "dif_test",
 ]
+
+# Вложение Excel: тот же дрифт-отчёт, что в теле письма.
+_XLSX_SHEET = "DataDrift"
+_XLSX_NAME_PREFIX = "Querulus_DataDrift_"
+_XLSX_MAX_COL_WIDTH = 60
+_XLSX_SUBTYPE = "vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 # Контракт wide-таблицы fin_effect: агрегат по всей сети.
 _FILIAL_ALL = "(все)"
@@ -176,6 +185,7 @@ class QuerulusDriftAlertMail:
             + f", PSI > {psi_threshold}:"
         )
         body.append(f"<font>{escape(summary)}</font><br>")
+        attachment: Path | None = None
         if drift_df is None or drift_df.empty or "PSI" not in drift_df.columns:
             body.append(
                 "<font>В последнем прогоне метрики датадрифта отсутствуют."
@@ -197,6 +207,7 @@ class QuerulusDriftAlertMail:
                     "нет.</font><br>"
                 )
             else:
+                attachment = self._write_drift_xlsx(table, run_date)
                 body.append(
                     build_table(
                         table,
@@ -205,6 +216,10 @@ class QuerulusDriftAlertMail:
                         font_family="sans-serif",
                         width="180px",
                     )
+                )
+                body.append(
+                    "<font>Те же строки во вложении: "
+                    f"{escape(attachment.name)}.</font><br>"
                 )
         body.extend(
             [
@@ -236,7 +251,11 @@ class QuerulusDriftAlertMail:
         if dry_run:
             path = Path(self.config.results_path) / "email.html"
             path.write_text(html, encoding="utf-8")
-            logger.info("ALERT_DRY_RUN=1 — SMTP skipped, html in %s", path)
+            logger.info(
+                "ALERT_DRY_RUN=1 — SMTP skipped, html in %s, xlsx in %s",
+                path,
+                attachment if attachment is not None else "-",
+            )
             return
 
         msg = MIMEMultipart()
@@ -244,6 +263,14 @@ class QuerulusDriftAlertMail:
         msg["To"] = "; ".join(self.config.email_receivers)
         msg["Subject"] = "Querulus Monitoring (weekly)"
         msg.attach(MIMEText(html, "html", "utf-8"))
+        if attachment is not None:
+            part = MIMEApplication(
+                attachment.read_bytes(), _subtype=_XLSX_SUBTYPE
+            )
+            part.add_header(
+                "Content-Disposition", "attachment", filename=attachment.name
+            )
+            msg.attach(part)
         with smtplib.SMTP(
             host=self.config.email_smtp_server, port=self.config.email_port
         ) as server:
@@ -280,6 +307,39 @@ class QuerulusDriftAlertMail:
                 "dif_test": "diff_prod",
             }
         )
+
+    def _write_drift_xlsx(self, table: pd.DataFrame, run_date: str) -> Path:
+        """Таблица дрифта из письма — файлом Excel (те же строки и колонки)."""
+        path = Path(self.config.results_path) / (
+            f"{_XLSX_NAME_PREFIX}{self._date_stamp(run_date)}.xlsx"
+        )
+        with pd.ExcelWriter(path, engine="openpyxl") as writer:
+            table.to_excel(writer, index=False, sheet_name=_XLSX_SHEET)
+            sheet = writer.sheets[_XLSX_SHEET]
+            sheet.freeze_panes = "A2"
+            for number, column in enumerate(table.columns, start=1):
+                width = max(
+                    [len(str(column))]
+                    + [len(str(value)) for value in table[column]]
+                )
+                sheet.column_dimensions[get_column_letter(number)].width = min(
+                    width + 2, _XLSX_MAX_COL_WIDTH
+                )
+        logger.info(
+            "drift xlsx || rows=%s cols=%s || %s",
+            len(table),
+            len(table.columns),
+            path,
+        )
+        return path
+
+    @staticmethod
+    def _date_stamp(run_date: str) -> str:
+        """ГГГГ-ММ-ДД из даты прогона; нечитаемая строка — сегодня."""
+        day = pd.to_datetime(run_date, errors="coerce")
+        if pd.isna(day):
+            day = pd.Timestamp.today().normalize()
+        return f"{day.year:04d}-{day.month:02d}-{day.day:02d}"
 
     def _scope_active(self) -> bool:
         return bool(

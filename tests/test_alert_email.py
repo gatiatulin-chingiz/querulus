@@ -213,14 +213,85 @@ class AlertEmailTests(unittest.TestCase):
             for header in ("Subject", "From", "To"):
                 self.assertEqual(len(msg.get_all(header)), 1)
             parts = list(msg.iter_parts())
-            self.assertEqual(len(parts), 1)
+            self.assertEqual(len(parts), 2)
             self.assertEqual(parts[0].get_content_type(), "text/html")
             self.assertEqual(parts[0].get_content_charset(), "utf-8")
             html = parts[0].get_payload(decode=True).decode("utf-8")
             self.assertEqual(html, expected_html)
             self.assertEqual(html.count("С уважением"), 1)
+            attachment = parts[1]
+            self.assertEqual(
+                attachment.get_content_type(),
+                "application/vnd.openxmlformats-officedocument"
+                ".spreadsheetml.sheet",
+            )
+            self.assertEqual(
+                attachment.get_filename(),
+                f"Querulus_DataDrift_{pd.Timestamp.today():%Y-%m-%d}.xlsx",
+            )
+            self.assertEqual(
+                attachment["Content-Disposition"].split(";")[0].strip(),
+                "attachment",
+            )
+            self.assertTrue(
+                attachment.get_payload(decode=True).startswith(b"PK")
+            )
         self.assertEqual(self._dry_html(drift), expected_html)
         self.engine.assert_not_called()
+
+    def test_dry_run_attaches_xlsx_with_the_mail_table(self):
+        drift = pd.DataFrame(
+            {
+                "model_name": ["clf"] * 3,
+                "stem": ["stem_v1"] * 3,
+                "date": ["2026-12-21"] * 3,
+                "track": ["input"] * 3,
+                "col": ["REGION", "AMOUNT_REPAIR", "BELOW"],
+                "PSI": [0.9, 0.4, 0.1],
+                "KL": [0.3, 0.1, 0.0],
+                "NaN_train": [0.0, 0.02, 0.0],
+                "NaN_test": [0.02, 0.05, 0.0],
+                "mode_train": ["a", "70000", "z"],
+                "mode_test": ["b", "120000", "z"],
+                "mean_train": [1.0, 81000.0, 3.0],
+                "mean_test": [2.0, 96000.0, 3.0],
+                "dif_train": ["['a', 'b']", "[]", "[]"],
+                "dif_test": ["['zz']", "['9000']", "[]"],
+            }
+        )
+        expected = self.mail._prepare_drift_df(drift, psi_threshold=0.2)
+        self.assertEqual(len(expected), 2)
+        path = Path(self.tmp.name) / "Querulus_DataDrift_2026-12-21.xlsx"
+        html = self._dry_html(drift)
+        self.assertTrue(path.exists())
+        self.assertIn("Те же строки во вложении", html)
+        self.assertIn(path.name, html)
+        attached = pd.read_excel(path, sheet_name="DataDrift")
+        pd.testing.assert_frame_equal(
+            attached.reset_index(drop=True),
+            expected.reset_index(drop=True),
+            check_dtype=False,
+        )
+        self.smtp.assert_not_called()
+
+    def test_no_xlsx_when_drift_table_is_empty(self):
+        for drift in (
+            pd.DataFrame(),
+            pd.DataFrame({"date": ["2026-12-21"], "PSI": [0.1]}),
+        ):
+            with self.subTest(drift=len(drift)):
+                html = self._dry_html(drift)
+                self.assertNotIn("во вложении", html)
+                self.assertEqual(list(Path(self.tmp.name).glob("*.xlsx")), [])
+
+    def test_xlsx_name_uses_run_date_and_survives_unparsable_date(self):
+        stamp = alert_email.QuerulusDriftAlertMail._date_stamp
+
+        self.assertEqual(stamp("2026-12-21 00:00:00"), "2026-12-21")
+        self.assertEqual(stamp(""), f"{pd.Timestamp.today():%Y-%m-%d}")
+        self.assertRegex(
+            stamp("<script>alert(1)</script>"), r"^\d{4}-\d{2}-\d{2}$"
+        )
 
     def test_main_loads_settings_once_before_reading_dry_run(self):
         settings = mock.Mock(
