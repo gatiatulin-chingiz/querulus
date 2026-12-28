@@ -14,6 +14,7 @@
 - `pipeline/errors.py` → `Querulus_errors`
 - `pipeline/datadrift.py` → `Querulus_DataDrift` (OutBoxML)
 - `pipeline/fin_effect.py` → `Querulus_FinEffect` (wide: `week_start, stem, slot, filial`)
+  - окна сбоя ручейка вырезаются из витрины до расчёта (`VITRINA_EXCLUDE_RANGES`, по умолчанию `2026-11-25..2026-12-27`) — в них не было `control` (`РезультатПроверки = −100`), ITT на таком окне не А/Б
 - `pipeline/alert_email.py` → weekly mail + вложение `Querulus_DataDrift_<date>.xlsx` (та же таблица дрифта; DAG: пн 09:00 после metrics; локально `ALERT_DRY_RUN=1`, файлы в `ALERT_RESULTS_DIR`)
 
 DAG: еженедельно по понедельникам `0 9 * * 1`; письмо в день запуска (`is_monday_alert`, FORCE_ALERT).
@@ -73,6 +74,7 @@ python ../pipeline/fin_effect.py
 | `GF_SECURITY_ADMIN_USER` / `GF_SECURITY_ADMIN_PASSWORD` | Grafana UI |
 | `_AIRFLOW_WWW_USER_USERNAME` / `_AIRFLOW_WWW_USER_PASSWORD` | Airflow UI |
 | `SOURCE_MODE` | `synthetic` / `prod` |
+| `FIN_EFFECT_VITRINA_EXCLUDE_RANGES` | окна сбоя, исключаемые из витрины (`ГГГГ-ММ-ДД..ГГГГ-ММ-ДД`, через запятую); пусто = не исключать |
 
 ## Tables (`Motor.agrafana`)
 

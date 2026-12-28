@@ -10,6 +10,9 @@
 
 Расчёт — пакет ``querulus.fin_effect`` (ITT / coverage / annual / paths).
 
+Окна сбоя ручейка (``VITRINA_EXCLUDE_RANGES``) вырезаются из витрины до
+расчёта: в таком окне нет control-плеча, и ITT теряет смысл А/Б.
+
 Зерно wide-таблицы: (week_start, stem, slot, filial)
   week_start — дата пересчёта; каждый прогон заново считает всё окно
                pilot_start…as_of и перезаписывает снимок этой даты
@@ -56,6 +59,17 @@ FIN_EFFECT_STEM = "prod"
 FIN_EFFECT_SLOT = "main"
 FIN_EFFECT_VITRINA = "[OISUU_report].[dbo].[ВитринаСутяжность]"
 FIN_EFFECT_RETRO_HIVE = "models.querulus_train_dataset"
+# Авария ручейка 2026-11-25…2026-12-27: весь пул уходил в model, меток
+# control (``РезультатПроверки = −100``) в окне нет — на таком окне ITT
+# сравнивает model-смесь двух режимов с control досбойного периода.
+# Окно убирается из витрины целиком, симметрично по обоим плечам.
+# Смена периода — FIN_EFFECT_VITRINA_EXCLUDE_RANGES
+# (``ГГГГ-ММ-ДД..ГГГГ-ММ-ДД`` через запятую; пусто = не исключать).
+VITRINA_EXCLUDE_RANGES: tuple[tuple[str, str], ...] = (
+    ("2026-11-25", "2026-12-27"),
+)
+_EXCLUDE_RANGES_ENV = "FIN_EFFECT_VITRINA_EXCLUDE_RANGES"
+_VITRINA_DATE_COL = "ДатаЗаявления"
 # Только колонки контракта/флагов путей: SELECT * по витрине не нужен.
 _VITRINA_COLUMNS = (
     "Убыток",
@@ -185,13 +199,14 @@ class FinEffectJob:
 
 @dataclass(frozen=True)
 class FinEffectRunConfig:
-    """Параметры запуска из env (stem-ы, пилот, as_of)."""
+    """Параметры запуска из env (stem-ы, пилот, as_of, окна исключения)."""
 
     stems: tuple[str, ...]
     labels: tuple[str, ...]
     pilot_start: str
     as_of: str | None
     retro_as_of: str | None
+    exclude_ranges: tuple[tuple[str, str], ...] = VITRINA_EXCLUDE_RANGES
 
 
 @dataclass(frozen=True)
@@ -627,12 +642,97 @@ def _read_vitrina_table(path: Path) -> pd.DataFrame:
     return df
 
 
+def _format_exclude_ranges(ranges: tuple[tuple[str, str], ...]) -> str:
+    """Окна одной строкой для логов."""
+    return " ".join(f"{start}..{stop}" for start, stop in ranges) or "нет"
+
+
+def _parse_exclude_ranges(raw: str | None) -> tuple[tuple[str, str], ...]:
+    """``2026-11-25..2026-12-27,2027-01-01..2027-01-05`` → пары дат.
+
+    ``None`` (переменная не задана) — дефолт ``VITRINA_EXCLUDE_RANGES``,
+    пустая строка — ничего не исключать. Формат строго ГГГГ-ММ-ДД: ``01.02``
+    pandas трактовал бы то как февраль, то как январь.
+    """
+    if raw is None:
+        return VITRINA_EXCLUDE_RANGES
+    ranges: list[tuple[str, str]] = []
+    for chunk in raw.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        bounds = [value.strip() for value in chunk.split("..")]
+        if len(bounds) != 2:
+            raise ValueError(
+                f"{_EXCLUDE_RANGES_ENV}: нужно 'ГГГГ-ММ-ДД..ГГГГ-ММ-ДД', "
+                f"получено {chunk!r}"
+            )
+        days = [
+            pd.to_datetime(value, format="%Y-%m-%d", errors="coerce")
+            for value in bounds
+        ]
+        for value, day in zip(bounds, days, strict=True):
+            if pd.isna(day):
+                raise ValueError(
+                    f"{_EXCLUDE_RANGES_ENV}: дата {value!r} не ГГГГ-ММ-ДД"
+                )
+        if days[0] > days[1]:
+            raise ValueError(
+                f"{_EXCLUDE_RANGES_ENV}: начало позже конца ({chunk!r})"
+            )
+        ranges.append((f"{days[0]:%Y-%m-%d}", f"{days[1]:%Y-%m-%d}"))
+    return tuple(ranges)
+
+
+def _exclude_vitrina_periods(
+    df: pd.DataFrame,
+    ranges: tuple[tuple[str, str], ...],
+    *,
+    source: str,
+) -> pd.DataFrame:
+    """Убрать заявления из окон сбоя — по дате заявления, оба плеча сразу."""
+    if not ranges or df.empty:
+        return df
+    if _VITRINA_DATE_COL not in df.columns:
+        logger.warning(
+            "fin_effect exclusion skipped: нет [%s] || source=%s || ranges=%s",
+            _VITRINA_DATE_COL,
+            source,
+            _format_exclude_ranges(ranges),
+        )
+        return df
+    days = pd.to_datetime(
+        df[_VITRINA_DATE_COL], errors="coerce"
+    ).dt.normalize()
+    keep = pd.Series(True, index=df.index)
+    hits: list[str] = []
+    for start, stop in ranges:
+        inside = days.between(
+            pd.Timestamp(start), pd.Timestamp(stop), inclusive="both"
+        )
+        hits.append(f"{start}..{stop}:-{int(inside.sum())}")
+        keep = keep & ~inside
+    out = df.loc[keep].copy()
+    logger.info(
+        "fin_effect monitoring exclusion || source=%s || rows %s → %s || %s",
+        source,
+        len(df),
+        len(out),
+        " ".join(hits),
+    )
+    return out
+
+
 def _finalize_monitoring_vitrina(
-    df: pd.DataFrame, *, source: str, start: str
+    df: pd.DataFrame,
+    *,
+    source: str,
+    start: str,
+    exclude_ranges: tuple[tuple[str, str], ...],
 ) -> pd.DataFrame:
     """Один постпроцессинг для SQL- и file-пути витрины сутяжности."""
     out = df
-    date_col = "ДатаЗаявления"
+    date_col = _VITRINA_DATE_COL
     if date_col in out.columns:
         dates = pd.to_datetime(out[date_col], errors="coerce")
         n_before = len(out)
@@ -650,6 +750,7 @@ def _finalize_monitoring_vitrina(
             "fin_effect monitoring: нет [%s] — фильтр пилота не применён",
             date_col,
         )
+    out = _exclude_vitrina_periods(out, exclude_ranges, source=source)
     try:
         from querulus.fin_effect.excel_explore import (
             enrich_incident_path_flags,
@@ -748,24 +849,33 @@ def _read_run_config() -> FinEffectRunConfig:
         pilot_start=pilot_start,
         as_of=os.environ.get("FIN_EFFECT_AS_OF") or None,
         retro_as_of=retro_as_of,
+        exclude_ranges=_parse_exclude_ranges(
+            os.environ.get(_EXCLUDE_RANGES_ENV)
+        ),
     )
 
 
 def _load_monitoring_vitrina(
-    settings: Settings, *, pilot_start: str | None = None
+    settings: Settings,
+    *,
+    pilot_start: str | None = None,
+    exclude_ranges: tuple[tuple[str, str], ...] = VITRINA_EXCLUDE_RANGES,
 ) -> pd.DataFrame:
     """Витрина сутяжности из OISUU (не SPR-логи).
 
     FIN_EFFECT_MONITORING_PATH — локальная копия csv/parquet для поиска
-    ошибок. Она проходит тот же фильтр по ДатаЗаявления, проекцию колонок
-    контракта и enrich_incident_path_flags, что и SQL-путь.
+    ошибок. Она проходит тот же фильтр по ДатаЗаявления, окна исключения,
+    проекцию колонок контракта и enrich_incident_path_flags, что и SQL-путь.
     """
     start = pilot_start or _pilot_start_default()
     if settings.fin_effect_monitoring_path:
         path = Path(settings.fin_effect_monitoring_path)
         df = _read_vitrina_table(path)
         return _finalize_monitoring_vitrina(
-            df, source=f"file {path}", start=start
+            df,
+            source=f"file {path}",
+            start=start,
+            exclude_ranges=exclude_ranges,
         )
 
     columns = ", ".join(f"[{col}]" for col in _VITRINA_COLUMNS)
@@ -779,7 +889,10 @@ def _load_monitoring_vitrina(
     finally:
         conn.close()
     return _finalize_monitoring_vitrina(
-        df, source=f"OISUU {FIN_EFFECT_VITRINA}", start=start
+        df,
+        source=f"OISUU {FIN_EFFECT_VITRINA}",
+        start=start,
+        exclude_ranges=exclude_ranges,
     )
 
 
@@ -795,7 +908,9 @@ def load_fin_effect_jobs(
     if config is None:
         config = _read_run_config()
     monitoring = _load_monitoring_vitrina(
-        settings, pilot_start=config.pilot_start
+        settings,
+        pilot_start=config.pilot_start,
+        exclude_ranges=config.exclude_ranges,
     )
     retro = _load_retro(settings)
     jobs: list[FinEffectJob] = []
@@ -858,13 +973,14 @@ def main() -> int:
     n_fil = int((wide["filial"] != FILIAL_ALL).sum())
     logger.info(
         "fin_effect done || rows=%s || filial=(все):%s other:%s || formula=%s "
-        "|| as_of=%s || retro_as_of=%s",
+        "|| as_of=%s || retro_as_of=%s || exclude=%s",
         n,
         n_all,
         n_fil,
         formula,
         wide["week_start"].max(),
         config.retro_as_of,
+        _format_exclude_ranges(config.exclude_ranges),
     )
     return 0
 

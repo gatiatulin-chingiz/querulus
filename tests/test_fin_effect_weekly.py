@@ -1069,6 +1069,117 @@ class WeeklyFinEffectTests(unittest.TestCase):
         ):
             self.assertNotIn(flag, file_out.columns)
 
+    def test_vitrina_excludes_outage_window_from_both_arms(self):
+        frame = pd.DataFrame(
+            [
+                _row("0001", "000001", -100, pd.Timestamp("2026-11-24")),
+                _row("0002", "000002", 1, pd.Timestamp("2026-11-24")),
+                _row("0003", "000003", -100, pd.Timestamp("2026-11-25")),
+                _row("0004", "000004", 1, pd.Timestamp("2026-12-10")),
+                _row("0005", "000005", 0, pd.Timestamp("2026-12-27 15:00")),
+                _row("0006", "000006", 1, pd.Timestamp("2026-12-28")),
+                _row("0007", "000007", 1, pd.Timestamp("2026-11-20")),
+            ]
+        )
+        with self.assertLogs("fin_effect", level="INFO") as logs:
+            out = pipeline._finalize_monitoring_vitrina(
+                frame,
+                source="test",
+                start="2026-04-20",
+                exclude_ranges=(("2026-11-25", "2026-12-27"),),
+            )
+        self.assertEqual(
+            sorted(out["НомерИнцидент"]),
+            ["0001", "0002", "0006", "0007"],
+        )
+        text = "\n".join(logs.output)
+        self.assertIn("fin_effect monitoring exclusion || source=test", text)
+        self.assertIn("rows 7 → 4", text)
+        self.assertIn("2026-11-25..2026-12-27:-3", text)
+
+    def test_empty_exclude_ranges_keep_every_outage_row(self):
+        frame = pd.DataFrame(
+            [
+                _row("0003", "000003", -100, "2026-12-10"),
+                _row("0004", "000004", 1, "2026-12-11"),
+            ]
+        )
+        out = pipeline._finalize_monitoring_vitrina(
+            frame, source="test", start="2026-04-20", exclude_ranges=()
+        )
+        self.assertEqual(len(out), 2)
+
+    def test_exclude_ranges_env_overrides_default_and_can_be_disabled(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            config = pipeline._read_run_config()
+        self.assertEqual(
+            config.exclude_ranges, pipeline.VITRINA_EXCLUDE_RANGES
+        )
+        self.assertEqual(
+            config.exclude_ranges, (("2026-11-25", "2026-12-27"),)
+        )
+        with mock.patch.dict(
+            os.environ,
+            {
+                pipeline._EXCLUDE_RANGES_ENV: (
+                    " 2026-11-25..2026-12-27 , 2027-01-01..2027-01-05 "
+                )
+            },
+            clear=True,
+        ):
+            self.assertEqual(
+                pipeline._read_run_config().exclude_ranges,
+                (("2026-11-25", "2026-12-27"), ("2027-01-01", "2027-01-05")),
+            )
+        with mock.patch.dict(
+            os.environ, {pipeline._EXCLUDE_RANGES_ENV: ""}, clear=True
+        ):
+            self.assertEqual(pipeline._read_run_config().exclude_ranges, ())
+        for raw in (
+            "2026-11-25",
+            "25.11.2026..2026-12-27",
+            "2026-12-27..2026-11-25",
+        ):
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {pipeline._EXCLUDE_RANGES_ENV: raw},
+                    clear=True,
+                ),
+                self.subTest(raw=raw),
+                self.assertRaises(ValueError),
+            ):
+                pipeline._read_run_config()
+
+    def test_load_jobs_apply_exclude_ranges_to_vitrina(self):
+        settings = types.SimpleNamespace(fin_effect_monitoring_path="")
+        config = pipeline.FinEffectRunConfig(
+            stems=("prod",),
+            labels=(),
+            pilot_start="2026-04-20",
+            as_of=None,
+            retro_as_of=calculation.RETRO_AS_OF_DEFAULT,
+            exclude_ranges=(("2026-11-25", "2026-12-27"),),
+        )
+        frame = pd.DataFrame(
+            [
+                _row("0001", "000001", 1, "2026-11-24"),
+                _row("0002", "000002", 1, "2026-12-01"),
+            ]
+        )
+        with (
+            mock.patch.object(pipeline, "_load_retro", return_value=_retro()),
+            mock.patch.object(
+                pipeline, "connect_oisuu", return_value=mock.Mock()
+            ),
+            mock.patch.object(pipeline.pd, "read_sql", return_value=frame),
+        ):
+            jobs = pipeline.load_fin_effect_jobs(settings, config=config)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(
+            jobs[0].monitoring_df["НомерИнцидент"].tolist(), ["0001"]
+        )
+
     def test_source_and_vendor_calculations_are_byte_identical(self):
         vendor = (
             PROJECT_ROOT
