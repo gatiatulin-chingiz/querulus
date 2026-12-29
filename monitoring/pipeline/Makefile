@@ -1,7 +1,7 @@
 # Querulus monitoring pipeline (contour / BUU-style Airflow pod)
 #
 # Airflow K8s DAG calls targets one-by-one (separate pods / Airflow tasks):
-#   make venv | test | errors | datadrift | fin_effect | alert_email
+#   make venv | test | errors | datadrift | fin_effect | stream_check | alert_email
 # Local one-shot still works:
 #   make automl   # all stages; Mon (or ALERT_FORCE=1) -> alert_email
 #
@@ -21,7 +21,8 @@ export PYTHONPATH := $(PIPE):$(PIPE)/..:$(PIPE)/src:$(PIPE)/../..:$(PIPE)/../../
 export PIP_DEFAULT_TIMEOUT ?= 300
 PIP_EXTRA := --extra-index-url https://repo.vsk.ru/repository/pipdiligence/simple --trusted-host repo.vsk.ru --default-timeout=$(PIP_DEFAULT_TIMEOUT)
 
-.PHONY: venv fetch test tables errors datadrift fin_effect alert_email automl push clean
+.PHONY: venv fetch test tables errors datadrift fin_effect stream_check \
+	alert_email automl push clean
 
 # Создать виртуальное окружение и поставить зависимости с VSK PyPI
 venv:
@@ -47,7 +48,7 @@ fetch:
 # Быстрая проверка синтаксиса без хождения в БД
 test:
 	@echo "Running syntax checks..."
-	./venv/bin/python3 -m py_compile _bootstrap_path.py config.py settings.py db.py hadoop_extractor.py write_sql.py ensure_tables.py errors.py drift_metrics.py datadrift.py fin_effect.py alert_email.py
+	./venv/bin/python3 -m py_compile _bootstrap_path.py config.py settings.py db.py hadoop_extractor.py write_sql.py ensure_tables.py errors.py drift_metrics.py datadrift.py fin_effect.py stream_check.py alert_email.py
 	@echo "Syntax checks passed."
 
 # Создать Querulus_* таблицы на Motor (IF NOT EXISTS; БД/schema не трогаем)
@@ -68,9 +69,16 @@ datadrift:
 	./venv/bin/python3 datadrift.py
 
 # Фин.эффект: OISUU-витрина + Hive train (main) как retro -> Motor
+# (цель также вызывает проверку ручейка — см. stream_check)
 fin_effect:
 	@echo "=== fin_effect ==="
 	./venv/bin/python3 fin_effect.py
+
+# Ручеёк: недельное деление потока control/model -> slot='stream' в Motor.
+# Отдельная цель — только для ручного прогона; в DAG входит в fin_effect.
+stream_check:
+	@echo "=== stream_check ==="
+	./venv/bin/python3 stream_check.py
 
 # Еженедельное письмо (DAG сам решает, звать ли цель — ShortCircuit в понедельник)
 alert_email:

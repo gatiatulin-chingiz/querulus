@@ -1,9 +1,13 @@
 """Weekly email alert from Querulus_DataDrift and Querulus_FinEffect.
 
-Reads already-written metrics (no recalculation). Дайджест: последний
+Reads already-written metrics (no recalculation). Дайджест: живой ли ручеёк
+(недельное деление потока на control −100 и model 0/1 по филиалам), последний
 ``date`` дрифта (PSI выше порога) и последняя неделя финэффекта с gap
 control−model по соглашениям, претензиям, ФУ и судам. Таблица дрифта
 дополнительно прикладывается файлом Excel (те же строки и колонки).
+
+Блок ручейка берёт строки ``slot = N'stream'`` той же Querulus_FinEffect —
+их пишет шаг fin_effect (``pipeline.stream_check``).
 
 Скоуп дрифта — ``DEFAULT_ALERT_STEMS`` / ``DEFAULT_ALERT_MODEL_NAMES`` /
 ``DEFAULT_ALERT_TRACKS`` в ``pipeline.config`` (env ``ALERT_*``); пусто —
@@ -17,6 +21,7 @@ SMTP через stdlib + pretty_html_table (без библиотечного ``
 
   ALERT_DRY_RUN=1 — build mail + save HTML + xlsx, skip SMTP
   ALERT_RESULTS_DIR — каталог для email.html и вложения
+  STREAM_ALERT_WEEKS — сколько недель ручейка показывать (8)
 """
 
 from __future__ import annotations
@@ -97,6 +102,32 @@ _FIN_TABLE_COLS = [
 ]
 
 
+# Блок ручейка: строки slot='stream' той же таблицы финэффекта.
+_STREAM_SLOT = "stream"
+_STREAM_WEEKS_ENV = "STREAM_ALERT_WEEKS"
+_STREAM_WEEKS_DEFAULT = 8
+_STREAM_DEAD = "не делится"
+_STREAM_NO_MARKS = "нет меток"
+
+# Колонки недельной таблицы (сеть) и сводки по филиалам.
+_STREAM_WEEK_COLS = [
+    "неделя",
+    "инцидентов",
+    "model (0/1)",
+    "control (−100)",
+    "доля control, %",
+    "статус",
+]
+_STREAM_FILIAL_COLS = [
+    "филиал",
+    "инцидентов",
+    "model (0/1)",
+    "control (−100)",
+    "доля control, %",
+    "недель не делился",
+]
+
+
 @dataclass
 class _EmailEnvConfig:
     """SMTP + получатели (как ожидал библиотечный Mail)."""
@@ -131,6 +162,8 @@ class QuerulusDriftAlertMail:
         drift_df: pd.DataFrame,
         *,
         fin_df: pd.DataFrame | None = None,
+        stream_df: pd.DataFrame | None = None,
+        stream_weeks: int = _STREAM_WEEKS_DEFAULT,
         psi_threshold: float,
         dry_run: bool = False,
     ) -> None:
@@ -145,6 +178,7 @@ class QuerulusDriftAlertMail:
                 "</font><br><br>"
             ),
         ]
+        body.extend(self._stream_block(stream_df, weeks=stream_weeks))
         fin_table = self._prepare_fin_effect_df(fin_df)
         body.append("<font><b>Финэффект, последняя неделя:</b></font><br>")
         if fin_table.empty:
@@ -473,6 +507,182 @@ class QuerulusDriftAlertMail:
             drop=True
         )
 
+    def _prepare_stream_dfs(
+        self, df: pd.DataFrame | None, *, weeks: int
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Недельная сетка сети и сводка по филиалам из slot='stream'."""
+        empty = (pd.DataFrame(), pd.DataFrame())
+        required = {"week_start", "filial", "n_model", "n_control"}
+        if df is None or df.empty or not required.issubset(df.columns):
+            return empty
+        if "slot" in df.columns:
+            work = df.loc[df["slot"].eq(_STREAM_SLOT)].copy()
+        else:
+            work = df.copy()
+        if work.empty:
+            return empty
+        work["week_start"] = pd.to_datetime(
+            work["week_start"], errors="coerce"
+        )
+        work = work.loc[work["week_start"].notna()].copy()
+        if work.empty:
+            return empty
+        for column in ("n_model", "n_control"):
+            work[column] = pd.to_numeric(work[column], errors="coerce")
+        if "n_incidents" in work.columns:
+            work["n_incidents"] = pd.to_numeric(
+                work["n_incidents"], errors="coerce"
+            ).fillna(work["n_model"] + work["n_control"])
+        else:
+            work["n_incidents"] = work["n_model"] + work["n_control"]
+        cutoff = work["week_start"].max() - pd.Timedelta(weeks=weeks - 1)
+        work = work.loc[work["week_start"] >= cutoff].copy()
+
+        network = work.loc[work["filial"].eq(_FILIAL_ALL)].sort_values(
+            "week_start", ascending=False
+        )
+        if network.empty:
+            return empty
+        split = network["n_model"] + network["n_control"]
+        share_control = 100 * network["n_control"] / split.where(split.gt(0))
+        weeks_table = pd.DataFrame(
+            {
+                "неделя": network["week_start"].dt.date,
+                "инцидентов": network["n_incidents"].astype("Int64"),
+                "model (0/1)": network["n_model"].astype("Int64"),
+                "control (−100)": network["n_control"].astype("Int64"),
+                "доля control, %": share_control.round(1),
+                "статус": np.select(
+                    [split.eq(0), network["n_control"].eq(0)],
+                    [_STREAM_NO_MARKS, _STREAM_DEAD],
+                    default="",
+                ),
+            },
+            index=network.index,
+        ).reset_index(drop=True)
+
+        filials = work.loc[work["filial"].ne(_FILIAL_ALL)]
+        if filials.empty:
+            return weeks_table, pd.DataFrame()
+        grouped = filials.groupby("filial", as_index=False).agg(
+            n_incidents=("n_incidents", "sum"),
+            n_model=("n_model", "sum"),
+            n_control=("n_control", "sum"),
+        )
+        stalled = (
+            filials.loc[filials["n_control"].eq(0) & filials["n_model"].gt(0)]
+            .groupby("filial")
+            .size()
+        )
+        total = grouped["n_model"] + grouped["n_control"]
+        grouped["доля control, %"] = (
+            100 * grouped["n_control"] / total.where(total.gt(0))
+        ).round(1)
+        grouped["недель не делился"] = (
+            grouped["filial"].map(stalled).fillna(0).astype(int)
+        )
+        grouped = grouped.rename(
+            columns={
+                "filial": "филиал",
+                "n_incidents": "инцидентов",
+                "n_model": "model (0/1)",
+                "n_control": "control (−100)",
+            }
+        )
+        grouped = (
+            grouped[_STREAM_FILIAL_COLS]
+            .sort_values(["доля control, %", "филиал"], na_position="first")
+            .reset_index(drop=True)
+        )
+        return weeks_table, grouped
+
+    def _stream_block(
+        self, df: pd.DataFrame | None, *, weeks: int
+    ) -> list[str]:
+        """HTML-блок «Ручеёк»: вердикт, недели, разбивка по филиалам."""
+        head = (
+            "<font><b>Ручеёк — деление потока (по неделям заявления):"
+            "</b></font><br>"
+        )
+        weeks_table, filials_table = self._prepare_stream_dfs(df, weeks=weeks)
+        if weeks_table.empty:
+            logger.warning(
+                "stream alert || нет строк slot=%s — деление не показано",
+                _STREAM_SLOT,
+            )
+            return [
+                head,
+                "<font>Данных о делении потока нет: шаг fin_effect "
+                "(stream_check) не выполнялся или в витрине нет недель."
+                "</font><br>",
+            ]
+        latest = weeks_table.iloc[0]
+        dead = weeks_table.loc[weeks_table["статус"].eq(_STREAM_DEAD)]
+        stalled = (
+            int((filials_table["недель не делился"] > 0).sum())
+            if not filials_table.empty
+            else 0
+        )
+        logger.info(
+            "stream alert || weeks=%s rows=%s || latest=%s control=%s "
+            "|| dead_weeks=%s || filials=%s stalled=%s",
+            weeks,
+            len(weeks_table),
+            latest["неделя"],
+            latest["control (−100)"],
+            len(dead),
+            len(filials_table),
+            stalled,
+        )
+        if latest["статус"] == _STREAM_DEAD:
+            verdict = (
+                f"<b>Внимание: за неделю {escape(str(latest['неделя']))} "
+                "в control не ушёл ни один инцидент — ручеёк стоит, "
+                "финэффект за окно нечитаем.</b><br>"
+            )
+        elif not dead.empty:
+            days = ", ".join(map(str, dead["неделя"]))
+            verdict = (
+                f"<b>Внимание: без деления {len(dead)} недель из "
+                f"{len(weeks_table)} ({days}).</b><br>"
+            )
+        else:
+            verdict = (
+                f"За неделю {escape(str(latest['неделя']))} в control ушло "
+                f"{latest['доля control, %']}% "
+                f"({latest['control (−100)']} из "
+                f"{latest['model (0/1)'] + latest['control (−100)']}).<br>"
+            )
+        parts = [head, verdict]
+        parts.append(
+            build_table(
+                weeks_table[_STREAM_WEEK_COLS],
+                color="blue_dark",
+                text_align="right",
+                font_family="sans-serif",
+                width="180px",
+            )
+        )
+        if not filials_table.empty:
+            parts.append(
+                "<font>По филиалам за те же недели (слабые сверху):</font><br>"
+            )
+            parts.append(
+                build_table(
+                    filials_table,
+                    color="blue_dark",
+                    text_align="right",
+                    font_family="sans-serif",
+                    width="180px",
+                )
+            )
+        parts.append(
+            "<font>Деление считается по витрине как есть, до исключения "
+            "аварийных окон: недель без control внутри исключённого периода "
+            "— это и есть зафиксированный сбой.</font><br>"
+        )
+        return parts
+
 
 def _load_email_config(settings: Settings) -> _EmailEnvConfig:
     receivers = list(settings.email_receivers)
@@ -574,6 +784,56 @@ def _fetch_latest_fin(settings: Settings) -> pd.DataFrame:
     return df
 
 
+def _stream_weeks_from_env() -> int:
+    """Сколько недель деления потока показывать (env, ≥ 1)."""
+    raw = os.environ.get(_STREAM_WEEKS_ENV, "").strip()
+    if not raw:
+        return _STREAM_WEEKS_DEFAULT
+    try:
+        weeks = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{_STREAM_WEEKS_ENV}={raw!r} — не целое") from exc
+    if weeks < 1:
+        raise ValueError(f"{_STREAM_WEEKS_ENV}={weeks} — нужно ≥ 1")
+    return weeks
+
+
+def _fetch_stream_split(settings: Settings, *, weeks: int) -> pd.DataFrame:
+    """Последние ``weeks`` ISO-недель деления потока (slot='stream')."""
+    engine = get_engine(settings.grafana_sqlalchemy_url)
+    sql = text(
+        f"""
+        WITH latest AS (
+            SELECT MAX([week_start]) AS max_week
+            FROM [{settings.schema}].[{settings.table_fin_effect}]
+            WHERE [slot] = N'{_STREAM_SLOT}'
+        )
+        SELECT metrics.*
+        FROM [{settings.schema}].[{settings.table_fin_effect}] AS metrics
+        CROSS JOIN latest
+        WHERE metrics.[slot] = N'{_STREAM_SLOT}'
+          AND metrics.[week_start]
+              >= DATEADD(WEEK, :weeks_back, latest.max_week)
+        """
+    )
+    with engine.connect() as conn:
+        df = pd.read_sql(sql, conn, params={"weeks_back": -(weeks - 1)})
+    logger.info(
+        "stream split latest || rows=%s schema=%s table=%s weeks=%s "
+        "week_start=%s",
+        len(df),
+        settings.schema,
+        settings.table_fin_effect,
+        weeks,
+        (
+            df["week_start"].max()
+            if not df.empty and "week_start" in df.columns
+            else "-"
+        ),
+    )
+    return df
+
+
 def main() -> int:
     try:
         settings = load_settings()
@@ -589,6 +849,13 @@ def main() -> int:
             # Письмо по дрифту важнее: без финэффекта шлём только drift-блок
             logger.exception("fin_effect fetch FAILED — mail goes without it")
             fin = pd.DataFrame()
+        stream_weeks = _STREAM_WEEKS_DEFAULT
+        try:
+            stream_weeks = _stream_weeks_from_env()
+            stream = _fetch_stream_split(settings, weeks=stream_weeks)
+        except Exception:
+            logger.exception("stream split fetch FAILED — без блока ручейка")
+            stream = pd.DataFrame()
         mail = QuerulusDriftAlertMail(
             config=_load_email_config(settings),
             alert_stems=settings.alert_stems,
@@ -598,6 +865,8 @@ def main() -> int:
         mail.send_report(
             drift,
             fin_df=fin,
+            stream_df=stream,
+            stream_weeks=stream_weeks,
             psi_threshold=settings.psi_threshold,
             dry_run=dry,
         )

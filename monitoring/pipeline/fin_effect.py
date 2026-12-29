@@ -13,12 +13,17 @@
 Окна сбоя ручейка (``VITRINA_EXCLUDE_RANGES``) вырезаются из витрины до
 расчёта: в таком окне нет control-плеча, и ITT теряет смысл А/Б.
 
+Живость ручейка проверяет ``pipeline.stream_check`` — недельное деление
+потока по филиалам идёт в эту же таблицу строками ``slot = 'stream'``.
+
 Зерно wide-таблицы: (week_start, stem, slot, filial)
-  week_start — дата пересчёта; каждый прогон заново считает всё окно
+  week_start — дата пересчёта (main) либо понедельник ISO-недели заявления
+               (stream); каждый прогон заново считает всё окно
                pilot_start…as_of и перезаписывает снимок этой даты
   filial='(все)' → ITT / annual_* / overall coverage / path lifts
   filial=<имя>  → coverage + ITT (стратификация) + n_control + path shares
                   + instruments attn; annual_* остаются NULL (сеть)
+  slot='stream' → только n_incidents/n_model/n_control/coverage
 
 Synthetic — только в ``local/synthetic/run_fin_effect.py``.
 """
@@ -934,6 +939,22 @@ def load_fin_effect_jobs(
     return jobs
 
 
+def _run_stream_check_guarded(
+    settings: Settings, engine, config: FinEffectRunConfig
+) -> None:
+    """Проверка ручейка — best-effort: её падение не трогает финэффект.
+
+    Импорт ленивый: ``stream_check`` читает этот модуль, цикличный импорт на
+    уровне модулей ломает запуск шага.
+    """
+    try:
+        from pipeline.stream_check import run_stream_check
+
+        run_stream_check(settings, engine=engine, since=config.pilot_start)
+    except Exception:
+        logger.exception("stream check FAILED — расчёт финэффекта не тронут")
+
+
 def main() -> int:
     """Точка входа: пересчёт всего окна → снимок на дату пересчёта."""
     settings = load_settings()
@@ -944,6 +965,9 @@ def main() -> int:
     )
     config = _read_run_config()
     engine = get_engine(settings.grafana_sqlalchemy_url)
+    # До расчёта: без control-плеча финэффект падает («Нет филиалов с model
+    # и control»), а сигнал о вставшем ручейке терять нельзя.
+    _run_stream_check_guarded(settings, engine, config)
     jobs = load_fin_effect_jobs(settings, config=config)
     frames: list[pd.DataFrame] = []
     for job in jobs:

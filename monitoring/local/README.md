@@ -14,6 +14,7 @@
 - `pipeline/errors.py` → `Querulus_errors`
 - `pipeline/datadrift.py` → `Querulus_DataDrift` (OutBoxML)
 - `pipeline/fin_effect.py` → `Querulus_FinEffect` (wide: `week_start, stem, slot, filial`)
+- `pipeline/stream_check.py` → те же строки со `slot = 'stream'` (зовётся из `fin_effect`)
   - окна сбоя ручейка вырезаются из витрины до расчёта (`VITRINA_EXCLUDE_RANGES`, по умолчанию `2026-11-25..2026-12-27`) — в них не было `control` (`РезультатПроверки = −100`), ITT на таком окне не А/Б
 - `pipeline/alert_email.py` → weekly mail + вложение `Querulus_DataDrift_<date>.xlsx` (та же таблица дрифта; DAG: пн 09:00 после metrics; локально `ALERT_DRY_RUN=1`, файлы в `ALERT_RESULTS_DIR`)
 
@@ -39,8 +40,16 @@ UI: порты и users — из `.env` (`GF_SECURITY_ADMIN_*`, `_AIRFLOW_WWW_US
 `../pipeline/querulus_monitoring.json` → datasource **Querulus MSSQL**.
 
 Фильтры:
-- **Модель** — multi: main_* и second_* (весь дашборд)
-- **Филиал** — доля потока + gap
+- **Модель** — multi: main_* и second_* (весь дашборд, кроме «Ручейка»)
+- **Филиал** — «Ручеёк» + gap
+
+«Ручеёк: доля control по неделям заявления» — панель блока 3: `slot = 'stream'`,
+точка = ISO-неделя заявления, значение = `1 - coverage`; коридор 15–85% — обе
+руки в неделе живы, 0% — control нет, 100% — модели нет. Жирная линия — «сеть»
+(она и есть индикатор), тонкие — филиалы: на ~20 инцидентах в неделю нуль
+control для филиала рядовое явление (19% недель вне аварии), а филиал всё время
+на нуле — значит ручеёк в нём не настроен. Накопительная доля потока осталась
+только в таблице «Сводка финэффекта» (`доля в model`).
 
 Финэффект в данных только для stem в слоте main (second в фильтре есть, на финэффекте пусто).
 
@@ -60,7 +69,17 @@ export PYTHONPATH="$(pwd)/.."
 python synthetic/generate.py
 python ../pipeline/errors.py
 python ../pipeline/datadrift.py
-python ../pipeline/fin_effect.py
+python ../pipeline/fin_effect.py     # включает проверку ручейка
+```
+
+Проверку ручейка можно прогнать отдельно и без записи в Motor (витрина —
+локальная копия, `Motor` не трогается):
+
+```bash
+export FIN_EFFECT_MONITORING_PATH="$(pwd)/synthetic/data/fin_effect_monitoring.csv"
+export STREAM_CHECK_DRY_RUN=1
+python ../pipeline/stream_check.py
+# в логе: stream check incidents / window / summary, STREAM DEAD если control нет
 ```
 
 ## Env
@@ -75,12 +94,19 @@ python ../pipeline/fin_effect.py
 | `_AIRFLOW_WWW_USER_USERNAME` / `_AIRFLOW_WWW_USER_PASSWORD` | Airflow UI |
 | `SOURCE_MODE` | `synthetic` / `prod` |
 | `FIN_EFFECT_VITRINA_EXCLUDE_RANGES` | окна сбоя, исключаемые из витрины (`ГГГГ-ММ-ДД..ГГГГ-ММ-ДД`, через запятую); пусто = не исключать |
+| `STREAM_CHECK_WEEKS` | глубина недельного сплита ручейка (26) |
+| `STREAM_CHECK_MIN_CONTROL_SHARE` | сетевая доля control ниже — «низкая» (0.05) |
+| `STREAM_CHECK_STALE_DAYS` | витрина без свежих заявлений (21) |
+| `STREAM_CHECK_DRY_RUN` | `1` — считать без записи в Motor |
+| `STREAM_ALERT_WEEKS` | сколько недель ручейка показывать в письме (8) |
 
 ## Tables (`Motor.agrafana`)
 
 - `Querulus_errors` — replace
 - `Querulus_DataDrift` — append (guard `date+model_name+track`)
-- `Querulus_FinEffect` — replace, grain `(week_start, stem, slot, filial)`
+- `Querulus_FinEffect` — replace, grain `(week_start, stem, slot, filial)`;
+  `slot = 'main'` — финэффект, `slot = 'stream'` — недельное деление потока
+  (`stream_check`), только `n_incidents / n_model / n_control / coverage`
 
 ## Notes
 

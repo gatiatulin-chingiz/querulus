@@ -668,6 +668,229 @@ class AlertEmailTests(unittest.TestCase):
                 alert_email._load_email_config(settings)
         load.assert_not_called()
 
+    @staticmethod
+    def _stream_rows():
+        """Сетка slot='stream': неделя живая, последняя — без control."""
+        return pd.DataFrame(
+            {
+                "slot": ["stream"] * 6,
+                "week_start": ["2026-12-14"] * 3 + ["2026-12-21"] * 3,
+                "filial": ["(все)", "Владимирский", "Омский"] * 2,
+                "n_incidents": [10, 6, 4, 8, 8, 0],
+                "n_model": [4, 3, 1, 8, 8, 0],
+                "n_control": [6, 3, 3, 0, 0, 0],
+            }
+        )
+
+    def _dry_html_with_stream(self, stream):
+        self.mail.send_report(
+            pd.DataFrame(),
+            stream_df=stream,
+            psi_threshold=0.2,
+            dry_run=True,
+        )
+        return self.html_path.read_text(encoding="utf-8")
+
+    def test_prepare_stream_weeks_desc_and_filials_weakest_first(self):
+        weeks_table, grouped = self.mail._prepare_stream_dfs(
+            self._stream_rows(), weeks=8
+        )
+
+        self.assertEqual(
+            [str(value) for value in weeks_table["неделя"]],
+            ["2026-12-21", "2026-12-14"],
+        )
+        self.assertEqual(
+            weeks_table["статус"].tolist(),
+            [alert_email._STREAM_DEAD, ""],
+        )
+        self.assertEqual(weeks_table["доля control, %"].tolist(), [0.0, 60.0])
+        self.assertEqual(
+            grouped["филиал"].tolist(), ["Владимирский", "Омский"]
+        )
+        self.assertEqual(grouped["доля control, %"].tolist(), [21.4, 75.0])
+        self.assertEqual(grouped["недель не делился"].tolist(), [1, 0])
+        self.assertEqual(grouped["инцидентов"].tolist(), [14, 4])
+
+    def test_prepare_stream_drops_other_slots_and_old_weeks(self):
+        rows = self._stream_rows()
+        rows.loc[0, "slot"] = "main"
+
+        weeks_table, grouped = self.mail._prepare_stream_dfs(rows, weeks=1)
+
+        self.assertEqual(len(weeks_table), 1)  # только 2026-12-21
+        # Филиал без деления (доля NaN) идёт выше слабых с нулевой долей.
+        self.assertEqual(
+            grouped["филиал"].tolist(), ["Омский", "Владимирский"]
+        )
+        self.assertEqual(grouped["инцидентов"].tolist(), [0, 8])
+        self.assertTrue(pd.isna(grouped["доля control, %"].iloc[0]))
+        for broken in (
+            None,
+            pd.DataFrame(),
+            pd.DataFrame({"week_start": ["2026-12-21"]}),
+            pd.DataFrame(
+                {
+                    "slot": ["stream"],
+                    "week_start": ["не дата"],
+                    "filial": ["(все)"],
+                    "n_model": [1],
+                    "n_control": [0],
+                }
+            ),
+            pd.DataFrame(
+                {
+                    "slot": ["main"],
+                    "week_start": ["2026-12-21"],
+                    "filial": ["(все)"],
+                    "n_model": [1],
+                    "n_control": [0],
+                }
+            ),
+        ):
+            with self.subTest(rows=broken):
+                weeks_table, grouped = self.mail._prepare_stream_dfs(
+                    broken, weeks=4
+                )
+                self.assertTrue(weeks_table.empty)
+                self.assertTrue(grouped.empty)
+
+    def test_stream_block_warns_when_control_arm_is_empty(self):
+        html = self._dry_html_with_stream(self._stream_rows())
+
+        self.assertIn("Ручеёк — деление потока", html)
+        self.assertIn("в control не ушёл ни один инцидент", html)
+        self.assertIn("2026-12-21", html)
+        self.assertIn("до исключения аварийных окон", html)
+
+    def test_stream_block_reports_healthy_week(self):
+        rows = self._stream_rows()
+        rows.loc[[3, 4], "n_model"] = 5
+        rows.loc[[3, 4], "n_control"] = 3
+        rows.loc[5, "n_model"] = 0
+        rows.loc[5, "n_control"] = 2
+        rows.loc[5, "n_incidents"] = 2
+
+        html = self._dry_html_with_stream(rows)
+
+        self.assertIn("За неделю 2026-12-21 в control ушло", html)
+        self.assertNotIn("в control не ушёл ни один инцидент", html)
+
+    def test_stream_block_without_rows_explains_the_gap(self):
+        html = self._dry_html_with_stream(pd.DataFrame())
+
+        self.assertIn("Данных о делении потока нет", html)
+        self.assertIn("Ручеёк — деление потока", html)
+
+    def test_stream_weeks_env_default_bounds_and_rejects_junk(self):
+        with mock.patch.dict(os.environ, clear=True):
+            self.assertEqual(
+                alert_email._stream_weeks_from_env(),
+                alert_email._STREAM_WEEKS_DEFAULT,
+            )
+        for env, expected in (
+            ({"STREAM_ALERT_WEEKS": "3"}, 3),
+            ({"STREAM_ALERT_WEEKS": " 5 "}, 5),
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                self.assertEqual(
+                    alert_email._stream_weeks_from_env(), expected
+                )
+        for env in (
+            {"STREAM_ALERT_WEEKS": "abc"},
+            {"STREAM_ALERT_WEEKS": "0"},
+            {"STREAM_ALERT_WEEKS": "-4"},
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                self.assertRaises(
+                    ValueError, alert_email._stream_weeks_from_env
+                )
+
+    def test_fetch_stream_split_filters_slot_and_windows_weeks(self):
+        settings = mock.Mock(
+            spec=alert_email.Settings,
+            grafana_sqlalchemy_url="mocked-db-url",
+            schema="agrafana",
+            table_fin_effect="Querulus_FinEffect",
+        )
+        rows = self._stream_rows()
+        engine = mock.MagicMock()
+        conn = engine.connect.return_value.__enter__.return_value
+        self.engine.side_effect = None
+        self.engine.return_value = engine
+        with mock.patch.object(
+            alert_email.pd, "read_sql", return_value=rows
+        ) as read:
+            result = alert_email._fetch_stream_split(settings, weeks=8)
+
+        self.assertIs(result, rows)
+        self.engine.assert_called_once_with("mocked-db-url")
+        sql, actual_conn = read.call_args.args
+        self.assertIs(actual_conn, conn)
+        self.assertIn("FROM [agrafana].[Querulus_FinEffect]", str(sql))
+        self.assertIn("[slot] = N'stream'", str(sql))
+        self.assertIn("DATEADD(WEEK, :weeks_back, latest.max_week)", str(sql))
+        self.assertEqual(read.call_args.kwargs["params"], {"weeks_back": -7})
+
+    def test_main_survives_stream_config_and_fetch_failure(self):
+        for env, expect_fetch in (
+            ({"STREAM_ALERT_WEEKS": "abc"}, False),
+            ({}, True),
+        ):
+            with self.subTest(env=env):
+                self._assert_stream_fetch_degrades(env, expect_fetch)
+
+    def _assert_stream_fetch_degrades(self, env, expect_fetch):
+        settings = mock.Mock(
+            spec=alert_email.Settings,
+            email_receivers=("recipient@example.invalid",),
+            psi_threshold=0.2,
+            alert_stems=(),
+            alert_model_names=(),
+            alert_tracks=(),
+        )
+        with (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "ALERT_DRY_RUN": "1",
+                    "ALERT_RESULTS_DIR": self.tmp.name,
+                    **env,
+                },
+                clear=True,
+            ),
+            mock.patch.object(
+                alert_email, "load_settings", return_value=settings
+            ),
+            mock.patch.object(
+                alert_email,
+                "_fetch_latest_drift",
+                return_value=pd.DataFrame(),
+            ),
+            mock.patch.object(
+                alert_email,
+                "_fetch_latest_fin",
+                return_value=pd.DataFrame(),
+            ),
+            mock.patch.object(
+                alert_email,
+                "_fetch_stream_split",
+                side_effect=RuntimeError("no stream rows"),
+            ) as fetch,
+        ):
+            self.assertEqual(alert_email.main(), 0)
+        html = self.html_path.read_text(encoding="utf-8")
+        self.assertIn("Данных о делении потока нет", html)
+        self.assertIn("метрики датадрифта отсутствуют", html)
+        if expect_fetch:
+            self.assertEqual(
+                fetch.call_args.kwargs["weeks"],
+                alert_email._STREAM_WEEKS_DEFAULT,
+            )
+        else:
+            fetch.assert_not_called()
+        self.engine.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

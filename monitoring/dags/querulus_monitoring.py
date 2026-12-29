@@ -17,6 +17,9 @@ Synthetic: ``QUERULUS_USE_SYNTHETIC=1`` → local/synthetic/run_*.py
   prepare          — clone + venv + test (ранний fail без записи в Motor)
   errors/…         — снова clone + venv + make <этап>
                      (диск между pod не шарится)
+  fin_effect       — плюс stream_check: строки slot='stream' в ту же
+                     Querulus_FinEffect, best-effort (падение проверки
+                     финэффект не роняет)
   is_monday_alert  — ShortCircuit на scheduler (без pod)
   alert_email      — clone + venv + make alert_email
 

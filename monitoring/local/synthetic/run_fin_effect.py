@@ -21,10 +21,12 @@ from pipeline.fin_effect import (  # noqa: E402
     WIDE_COLS,
     FinEffectJob,
     _finalize_wide,
+    _read_run_config,
     build_wide_frame,
     compute_fin_effect_snapshot,
 )
 from pipeline.settings import load_settings  # noqa: E402
+from pipeline.stream_check import run_stream_check  # noqa: E402
 from pipeline.write_sql import get_engine, write_replace_weeks  # noqa: E402
 from querulus.fin_effect.excel_monitoring import (  # noqa: E402
     RESULT_OUT_OF_MODEL,
@@ -205,10 +207,20 @@ def main() -> int:
         else pd.DataFrame(columns=WIDE_COLS)
     )
     wide = _finalize_wide(wide)
-    if wide.empty:
-        logger.warning("Empty fin_effect wide report")
-        return 0
     engine = get_engine(settings.grafana_sqlalchemy_url)
+    # Как на контуре: проверка ручейка идёт в шаге fin_effect и до записи,
+    # иначе пустой wide (мертвый control) остался бы без сигнала.
+    stream_rows = run_stream_check(
+        settings,
+        engine=engine,
+        since=_read_run_config().pilot_start,
+        vitrina=jobs[0].monitoring_df,
+    )
+    if wide.empty:
+        logger.warning(
+            "Empty fin_effect wide report || stream rows=%s", stream_rows
+        )
+        return 0
     n = write_replace_weeks(
         wide,
         engine=engine,
@@ -218,9 +230,10 @@ def main() -> int:
         week_col="week_start",
     )
     logger.info(
-        "local synthetic fin_effect done || rows=%s || (все)=%s",
+        "local synthetic fin_effect done || rows=%s || (все)=%s || stream=%s",
         n,
         int((wide["filial"] == FILIAL_ALL).sum()),
+        stream_rows,
     )
     return 0
 
